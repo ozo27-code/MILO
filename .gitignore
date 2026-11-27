@@ -43,3 +43,4 @@ desktop.ini
 # Build files
 build/
 dist/
+firmware/esp32/milo_firmware/secrets.h
