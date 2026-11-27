@@ -1,7 +1,7 @@
 """Handles the text typed by the user: built-in commands first, then the AI.
 
-handle() does not print anything: it returns a CommandResult, and the app
-prints it. This makes the commands easy to test.
+handle() does not print or speak anything: it returns a CommandResult, and the app
+prints it (and speaks result.speak). This makes the commands easy to test.
 """
 
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from .display import prepare_for_terminal
 class CommandResult:
     output: str = ""     # text to print (empty = print nothing)
     exit: bool = False   # True = shut MILO down
+    speak: str = ""      # text to say out loud (empty = say nothing)
 
 
 HELP_TEXT = """
@@ -26,6 +27,8 @@ status      - Show system status
 hello       - Say hello
 esp32       - Show ESP32 connection details
 say <text>  - Send text to the ESP32 display
+speak <text>- Say a text out loud (tests the voice)
+voice       - Show if the voice is on  (voice on / voice off)
 reset       - Clear the AI conversation
 exit        - Shutdown MILO
 
@@ -37,7 +40,7 @@ Anything else you type is sent to the AI.
 class CommandHandler:
     def __init__(self, app):
         # needs: name, version, running, hardware (HardwareService or None),
-        #        ai (GeminiChat or None)
+        #        ai (GeminiChat or None), speaker (Speaker or None)
         self.app = app
 
     def handle(self, raw: str) -> CommandResult:
@@ -62,8 +65,12 @@ class CommandHandler:
             return CommandResult(self._reset())
         if lowered == "say" or lowered.startswith("say "):
             return CommandResult(self._say(raw[3:].strip()))
+        if lowered == "speak" or lowered.startswith("speak "):
+            return self._speak(raw[5:].strip())
+        if lowered == "voice" or lowered.startswith("voice "):
+            return CommandResult(self._voice(lowered[5:].strip()))
 
-        return CommandResult(self._chat(raw))
+        return self._chat(raw)
 
     # ---- status ---------------------------------------------------------
     def _hardware_summary(self) -> str:
@@ -78,6 +85,12 @@ class CommandHandler:
             return "off (no GEMINI_API_KEY)"
         return f"ready ({ai.model})"
 
+    def _voice_summary(self) -> str:
+        speaker = getattr(self.app, "speaker", None)
+        if speaker is None:
+            return "not available"
+        return "on" if speaker.enabled else "off"
+
     def _status(self) -> str:
         return f"""
 MILO SYSTEM STATUS
@@ -87,6 +100,7 @@ Version: {self.app.version}
 Running: {self.app.running}
 ESP32: {self._hardware_summary()}
 AI: {self._ai_summary()}
+Voice: {self._voice_summary()}
 -------------------------
 """
 
@@ -107,6 +121,30 @@ AI: {self._ai_summary()}
             return f"MILO > Sent to ESP32: {text}"
         return "MILO > No ESP32 connected."
 
+    # ---- voice ----------------------------------------------------------
+    def _speak(self, text: str) -> CommandResult:
+        speaker = getattr(self.app, "speaker", None)
+        if speaker is None:
+            return CommandResult("MILO > Voice is not available.")
+        if not text:
+            return CommandResult("MILO > Usage: speak <text>")
+        if not speaker.enabled:
+            return CommandResult("MILO > Voice is off. Type: voice on")
+        return CommandResult(f"MILO > Speaking: {prepare_for_terminal(text, indent=17)}",
+                             speak=text)
+
+    def _voice(self, argument: str) -> str:
+        speaker = getattr(self.app, "speaker", None)
+        if speaker is None:
+            return "MILO > Voice is not available."
+        if argument == "on":
+            speaker.enabled = True
+        elif argument == "off":
+            speaker.enabled = False
+        elif argument:
+            return "MILO > Usage: voice  |  voice on  |  voice off"
+        return f"MILO > Voice is {'on' if speaker.enabled else 'off'}."
+
     # ---- AI -------------------------------------------------------------
     def _reset(self) -> str:
         ai = getattr(self.app, "ai", None)
@@ -114,15 +152,16 @@ AI: {self._ai_summary()}
             ai.reset()
         return "MILO > Conversation cleared."
 
-    def _chat(self, text: str) -> str:
+    def _chat(self, text: str) -> CommandResult:
         ai = getattr(self.app, "ai", None)
         if ai is None or not ai.available:
             message = (f"MILO > I don't understand '{text.lower()}'.\n"
                        "MILO > Type 'help' to see available commands.")
             if ai is not None:
                 message += "\nMILO > (To chat with me, add GEMINI_API_KEY to your .env file.)"
-            return message
+            return CommandResult(message)
         try:
-            return "MILO > " + prepare_for_terminal(ai.ask(text), indent=7)
+            reply = ai.ask(text)
         except AIError as error:
-            return f"MILO > Sorry, the AI failed: {error}"
+            return CommandResult(f"MILO > Sorry, the AI failed: {error}")
+        return CommandResult("MILO > " + prepare_for_terminal(reply, indent=7), speak=reply)

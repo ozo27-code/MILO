@@ -2,6 +2,9 @@
 
 from . import config
 from .command_handler import CommandHandler
+from ..audio.player import WindowsMp3Player
+from ..audio.speaker import Speaker
+from ..audio.tts import EdgeTTS
 from ..hardware.service import HardwareService
 from ..integrations.gemini_client import GeminiChat
 
@@ -20,6 +23,12 @@ class MILO:
         self.ai = GeminiChat(
             config.GEMINI_API_KEY, config.GEMINI_MODEL, config.AI_SYSTEM_PROMPT)
 
+        self.speaker = Speaker(
+            EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN),
+            WindowsMp3Player(),
+            enabled=config.TTS_ENABLED,
+            on_error=self._notify_voice)
+
         self.commands = CommandHandler(self)
 
     def start(self):
@@ -32,6 +41,7 @@ class MILO:
 
         self._start_hardware()
         self._show_ai_state()
+        print(f"MILO: Voice is {'on' if self.speaker.enabled else 'off'}.")
 
         print("\nMILO: Hello! I'm ready to assist you.")
         print("Type 'help' to see available commands.\n")
@@ -65,12 +75,18 @@ class MILO:
             result = self.commands.handle(command)
             if result.output:
                 print(result.output)
+            if result.speak:
+                self.speaker.speak_async(result.speak)
             if result.exit:
                 self.stop()
 
     def _notify(self, text):
         # called from the hardware thread; redraw the prompt afterwards
         print(f"\n[HW] {text}\nYou > ", end="", flush=True)
+
+    def _notify_voice(self, text):
+        # called from the speaker thread; redraw the prompt afterwards
+        print(f"\n[VOICE] {text}\nYou > ", end="", flush=True)
 
     def stop(self):
         print("\nMILO > Shutting down. Goodbye!")

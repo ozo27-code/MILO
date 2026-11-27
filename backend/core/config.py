@@ -34,6 +34,13 @@ AI_SYSTEM_PROMPT = (
     "Do not use markdown, lists or emojis."
 )
 
+# ---- Voice output (Microsoft online voices via edge-tts) ------------------
+# Set MILO_TTS=0 in .env to start with the voice off (you can also type: voice off).
+TTS_ENABLED = os.getenv("MILO_TTS", "1") == "1"
+# Arabic text uses the Arabic voice, everything else uses the English voice.
+TTS_VOICE_AR = os.getenv("MILO_VOICE_AR", "ar-EG-SalmaNeural").strip()
+TTS_VOICE_EN = os.getenv("MILO_VOICE_EN", "en-US-AriaNeural").strip()
+
 # ---- Terminal display ------------------------------------------------------
 # Most Windows terminals cannot show Arabic right-to-left, so letters look reversed.
 # With this ON, MILO fixes how Arabic is DRAWN on screen (the real text is not changed).
