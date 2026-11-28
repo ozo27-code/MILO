@@ -10,7 +10,38 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 from ..core import config
+from ..core.memory import MemoryStore
 from .google_auth import get_google_service, is_google_configured
+
+_memory_store = MemoryStore()
+
+
+def set_memory_store(store: MemoryStore) -> None:
+    """Attach the active MemoryStore instance used by memory tools."""
+    global _memory_store
+    _memory_store = store
+
+
+# =====================================================================
+# 0. LONG-TERM MEMORY TOOLS
+# =====================================================================
+
+def remember_fact(fact: str) -> str:
+    """Save an important fact, preference, name, or detail about the user into long-term memory.
+
+    Args:
+        fact: A clear, concise sentence describing what to remember about the user.
+    """
+    return _memory_store.add_fact(fact)
+
+
+def forget_fact(keyword: str) -> str:
+    """Remove saved memories matching a keyword when the user asks to forget something.
+
+    Args:
+        keyword: Word or phrase identifying the memory to delete.
+    """
+    return _memory_store.remove_fact(keyword)
 
 
 # =====================================================================
@@ -351,6 +382,8 @@ def list_calendar_events(limit: int = 5) -> str:
 
 
 DEFAULT_TOOLS = [
+    remember_fact,
+    forget_fact,
     get_current_datetime,
     open_youtube,
     play_youtube,

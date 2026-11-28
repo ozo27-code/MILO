@@ -69,7 +69,6 @@ class VoiceSession:
         self.state = new_state
         hardware = getattr(self.app, "hardware", None)
         if hardware is not None:
-            # Notify ESP32 so its eyes/LEDs reflect idle, listening, thinking, or speaking
             send_state = getattr(hardware, "send_state", None)
             if callable(send_state):
                 send_state(new_state)
@@ -100,7 +99,6 @@ class VoiceSession:
         while speaker.is_speaking and not self._stop_event.is_set():
             self._set_state("speaking")
             time.sleep(0.08)
-        # Small echo guard after speaker finishes
         if not self._stop_event.is_set():
             time.sleep(0.3)
 
@@ -128,7 +126,6 @@ class VoiceSession:
                     break
 
                 if not spoken:
-                    # User stayed silent for CHAT_SILENCE_TIMEOUT seconds -> close chat
                     self.in_conversation = False
                     self._set_state("idle")
                     self._log("Chat closed due to silence. Say 'Hey MILO' to wake me.")
@@ -140,10 +137,9 @@ class VoiceSession:
                     self._log(f"Heard '{spoken}' -> closing chat.")
                     speaker = getattr(self.app, "speaker", None)
                     if speaker:
-                        speaker.speak_async("تحت أمرك، قفلت الشات.")
+                        speaker.speak_async("تحت أمرك يا صاحبي، قفلت الشات.")
                     continue
 
-                # Strip wake word if user accidentally repeated it mid-conversation
                 _, clean_command = self._extract_after_wake_word(spoken)
                 if clean_command and self.on_utterance:
                     self._set_state("thinking")
@@ -175,4 +171,4 @@ class VoiceSession:
                         self._log("Wake word detected! Listening...")
                         speaker = getattr(self.app, "speaker", None)
                         if speaker and speaker.enabled:
-                            speaker.speak_async("أيوه، معاك.")
+                            speaker.speak_async("أيوه يا صاحبي، معاك، اتفضل.")

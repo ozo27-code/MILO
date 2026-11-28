@@ -20,6 +20,7 @@ MILO COMMANDS
 help        - Show commands
 time        - Show current time
 status      - Show system status
+memory      - Show what MILO remembers about you
 hello       - Say hello
 esp32       - Show ESP32 connection details
 say <text>  - Send text to the ESP32 display
@@ -27,7 +28,7 @@ speak <text>- Say a text out loud (tests the voice)
 voice       - Show if the voice is on  (voice on / voice off)
 mic         - Show if the mic is on    (mic on / mic off)
 wake        - Wake MILO into active conversation mode
-reset       - Clear the AI conversation
+reset       - Clear the current AI chat (keeps saved facts)
 exit        - Shutdown MILO
 
 Anything else you type or say is sent to the AI.
@@ -53,6 +54,8 @@ class CommandHandler:
             return CommandResult(f"MILO > Current time: {datetime.now():%I:%M:%S %p}")
         if lowered == "status":
             return CommandResult(self._status())
+        if lowered == "memory":
+            return CommandResult(self._memory())
         if lowered == "hello":
             return CommandResult("MILO > Hello! How can I help you?")
         if lowered == "esp32":
@@ -72,7 +75,7 @@ class CommandHandler:
 
         return self._chat(raw)
 
-    # ---- status ---------------------------------------------------------
+    # ---- status & memory ------------------------------------------------
     def _hardware_summary(self) -> str:
         hardware = self.app.hardware
         return "hardware server disabled" if hardware is None else hardware.summary()
@@ -100,7 +103,19 @@ class CommandHandler:
         mode = "active chat" if session.in_conversation else "waiting for 'Hey MILO'"
         return f"on ({mode})"
 
+    def _memory(self) -> str:
+        memory = getattr(self.app, "memory", None)
+        if memory is None:
+            return "MILO > Memory is not enabled."
+        facts = memory.get_facts()
+        if not facts:
+            return "MILO > I don't have any saved facts about you yet. Just tell me about yourself!"
+        lines = "\n".join(f"  - {prepare_for_terminal(fact, indent=4)}" for fact in facts)
+        return f"MILO > What I remember about you:\n{lines}"
+
     def _status(self) -> str:
+        memory = getattr(self.app, "memory", None)
+        mem_count = len(memory.get_facts()) if memory is not None else 0
         return f"""
 MILO SYSTEM STATUS
 -------------------------
@@ -111,6 +126,7 @@ ESP32: {self._hardware_summary()}
 AI: {self._ai_summary()}
 Voice: {self._voice_summary()}
 Mic: {self._mic_summary()}
+Memory: {mem_count} saved fact(s)
 -------------------------
 """
 

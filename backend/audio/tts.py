@@ -26,6 +26,16 @@ def _clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+def _format_tts_prompt(text: str) -> str:
+    """Wrap text in quotes so Gemini TTS vocalizes it verbatim instead of treating it as chat."""
+    safe_quote = text.replace('"', "'").strip()
+    return (
+        "Read the exact text inside the quotes out loud naturally "
+        "without answering or adding words:\n"
+        f'"{safe_quote}"'
+    )
+
+
 def _pcm_to_wav(pcm_data: bytes, sample_rate: int = 24000) -> bytes:
     """Wrap raw 16-bit mono PCM bytes in a standard WAV header for Windows playback."""
     buf = io.BytesIO()
@@ -198,10 +208,10 @@ class GeminiTTS:
                 print(f"\n[VOICE] ElevenLabs fallback: {err}")
 
         try:
-            audio, reason = self._request_audio(cleaned)
+            audio, reason = self._request_audio(_format_tts_prompt(cleaned))
             if not audio:
-                # Retry once with an explicit narration framing so short phrases aren't treated as chat
-                audio, reason = self._request_audio(f"Read aloud naturally:\n{cleaned}")
+                statement = cleaned.replace("؟", ".").replace("?", ".").replace('"', "'").strip()
+                audio, reason = self._request_audio(f'Say verbatim: "{statement}"')
             if audio:
                 return audio
             raise SpeechError(f"empty audio from Gemini TTS (finishReason={reason})")

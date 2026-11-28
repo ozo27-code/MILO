@@ -44,3 +44,5 @@ desktop.ini
 build/
 dist/
 firmware/esp32/milo_firmware/secrets.h
+# MILO personal memory & chat history
+data/

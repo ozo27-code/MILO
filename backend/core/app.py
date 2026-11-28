@@ -7,16 +7,17 @@ from typing import Optional
 from . import config
 from .command_handler import CommandHandler
 from .display import prepare_for_terminal
+from .memory import MemoryStore
 from ..audio.player import WindowsMp3Player
 from ..audio.speaker import Speaker
 from ..audio.tts import EdgeTTS, GeminiTTS
 from ..audio.voice_session import VoiceSession
 from ..hardware.service import HardwareService
 from ..integrations.gemini_client import AIError, GeminiChat
-from ..integrations.tools import DEFAULT_TOOLS
+from ..integrations.tools import DEFAULT_TOOLS, set_memory_store
 
 _BUILTIN_PREFIXES = (
-    "exit", "quit", "help", "time", "status", "hello",
+    "exit", "quit", "help", "time", "status", "memory", "hello",
     "esp32", "reset", "wake", "say", "speak", "voice", "mic",
 )
 
@@ -28,6 +29,9 @@ class MILO:
         self.running = False
         self._turn_lock = threading.Lock()
 
+        self.memory = MemoryStore()
+        set_memory_store(self.memory)
+
         self.hardware = None
         if config.HARDWARE_ENABLED:
             self.hardware = HardwareService(
@@ -38,6 +42,7 @@ class MILO:
             config.GEMINI_MODEL,
             config.AI_SYSTEM_PROMPT,
             tools=DEFAULT_TOOLS,
+            memory=self.memory,
         )
 
         edge_tts = EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN)
@@ -74,6 +79,8 @@ class MILO:
 
         self._start_hardware()
         self._show_ai_state()
+        facts_count = len(self.memory.get_facts())
+        print(f"MILO: Memory loaded ({facts_count} saved fact(s)).")
         print(f"MILO: Voice is {'on' if self.speaker.enabled else 'off'}.")
         print(f"MILO: Mic wake-word ('Hey MILO') is {'on' if self.voice_session.enabled else 'off'}.")
 
