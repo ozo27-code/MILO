@@ -7,6 +7,7 @@ from ..audio.speaker import Speaker
 from ..audio.tts import EdgeTTS
 from ..hardware.service import HardwareService
 from ..integrations.gemini_client import GeminiChat
+from ..integrations.tools import DEFAULT_TOOLS
 
 
 class MILO:
@@ -21,7 +22,11 @@ class MILO:
                 config.HARDWARE_HOST, config.HARDWARE_PORT, notify=self._notify)
 
         self.ai = GeminiChat(
-            config.GEMINI_API_KEY, config.GEMINI_MODEL, config.AI_SYSTEM_PROMPT)
+            config.GEMINI_API_KEY,
+            config.GEMINI_MODEL,
+            config.AI_SYSTEM_PROMPT,
+            tools=DEFAULT_TOOLS,
+        )
 
         self.speaker = Speaker(
             EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN),

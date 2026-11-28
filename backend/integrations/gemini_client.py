@@ -1,6 +1,6 @@
 """Talks to the Gemini API. The rest of MILO only uses GeminiChat.ask()."""
 
-from typing import Optional
+from typing import Callable, Optional
 
 
 class AIError(Exception):
@@ -8,11 +8,19 @@ class AIError(Exception):
 
 
 class GeminiChat:
-    def __init__(self, api_key: str, model: str, system_prompt: str, client=None):
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        system_prompt: str,
+        client=None,
+        tools: Optional[list[Callable]] = None,
+    ):
         self.api_key = api_key
         self.model = model
         self.system_prompt = system_prompt
         self._client = client  # a ready client can be injected (used by the tests)
+        self.tools = tools
         self._chat = None      # the SDK chat object keeps the conversation history
 
     @property
@@ -48,8 +56,13 @@ class GeminiChat:
                         "the 'google-genai' package is not installed "
                         "(run: pip install google-genai)") from error
                 self._client = genai.Client(api_key=self.api_key)
+
+            chat_config = {"system_instruction": self.system_prompt}
+            if self.tools:
+                chat_config["tools"] = self.tools
+
             self._chat = self._client.chats.create(
-                model=self.model, config={"system_instruction": self.system_prompt})
+                model=self.model, config=chat_config)
         return self._chat
 
     def _explain(self, error: Exception) -> str:
