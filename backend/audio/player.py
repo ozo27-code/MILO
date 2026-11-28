@@ -1,4 +1,4 @@
-"""Plays WAV and MP3 audio through the laptop speakers (Windows native winmm.dll)."""
+"""Plays WAV (in-memory) and MP3 audio through the laptop speakers on Windows."""
 
 import os
 import sys
@@ -15,21 +15,23 @@ class WindowsMp3Player:
         if sys.platform != "win32":
             raise SpeechError("playing sound is only supported on Windows for now")
 
+        # Fast zero-disk playback for WAV audio returned by Gemini TTS
+        if audio[:4] == b"RIFF":
+            import winsound
+            winsound.PlaySound(audio, winsound.SND_MEMORY)
+            return
+
         import ctypes
         winmm = ctypes.windll.winmm
 
         def mci(command: str) -> int:
             return winmm.mciSendStringW(command, None, 0, None)
 
-        is_wav = audio[:4] == b"RIFF"
-        suffix = ".wav" if is_wav else ".mp3"
-        media_type = "waveaudio" if is_wav else "mpegvideo"
-
-        fd, path = tempfile.mkstemp(suffix=suffix)
+        fd, path = tempfile.mkstemp(suffix=".mp3")
         try:
             with os.fdopen(fd, "wb") as file:
                 file.write(audio)
-            if mci(f'open "{path}" type {media_type} alias {self.ALIAS}') != 0:
+            if mci(f'open "{path}" type mpegvideo alias {self.ALIAS}') != 0:
                 raise SpeechError("Windows could not open the audio")
             try:
                 mci(f"play {self.ALIAS} wait")

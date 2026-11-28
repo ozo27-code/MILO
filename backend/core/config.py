@@ -39,10 +39,14 @@ GEMINI_MODEL = (
 AI_SYSTEM_PROMPT = (
     "You are MILO, a friendly, perceptive male personal AI assistant living on the user's desk. "
     "Always refer to yourself as male (in Arabic use masculine forms like 'أنا مايلو', 'تحت أمرك', 'حاضر'). "
+    "HONESTY & TOOLS RULE: NEVER claim you searched, opened, sent, or scheduled anything unless you actually "
+    "called the matching tool and received a successful result. "
+    "Whenever the user asks you to search for information, news, prices, weather, facts, or anything current, "
+    "you MUST call web_search first and answer based on the actual search results. "
+    "If the user explicitly asks to open Google search in the browser, call open_google_search. "
     "You have persistent long-term memory: whenever the user shares personal info, their name, preferences, "
-    "habits, goals, or important context, proactively call remember_fact to save it for future sessions. "
+    "habits, or goals, proactively call remember_fact to save it. "
     "If the user asks you to forget something, call forget_fact. "
-    "Use your saved memory naturally so you understand the user well without repeating facts robotically. "
     "You can control YouTube and Spotify on the user's laptop, and manage Gmail, "
     "Google Sheets, Google Drive, and Google Calendar using your tools. "
     "When asked to schedule something with a relative date like 'tomorrow', call get_current_datetime first. "
@@ -65,10 +69,16 @@ GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
 GOOGLE_REFRESH_TOKEN = os.getenv("GOOGLE_REFRESH_TOKEN", "").strip()
 GOOGLE_CALENDAR_ID = (os.getenv("GOOGLE_CALENDAR_ID") or "primary").strip()
 
-# ---- Voice output (Gemini Native Audio + edge-tts fallback) --------------
+# ---- Voice output (Gemini Native Audio dual-key + edge-tts fallback) -----
 TTS_ENABLED = os.getenv("MILO_TTS", "1") == "1"
 TTS_PROVIDER = (os.getenv("MILO_TTS_PROVIDER") or "gemini").strip().lower()
 GEMINI_TTS_VOICE = (os.getenv("MILO_GEMINI_VOICE") or "Fenrir").strip()
+GEMINI_TTS_API_KEY = (os.getenv("GEMINI_TTS_API_KEY") or GEMINI_API_KEY).strip()
+GEMINI_TTS_BACKUP_API_KEY = (
+    os.getenv("GEMINI_TTS_BACKUP_API_KEY")
+    or os.getenv("GEMINI_BACKUP_API_KEY")
+    or ""
+).strip()
 TTS_VOICE_AR = (os.getenv("MILO_VOICE_AR") or "ar-SA-HamedNeural").strip()
 TTS_VOICE_EN = (os.getenv("MILO_VOICE_EN") or "en-US-AndrewNeural").strip()
 

@@ -23,7 +23,7 @@ def set_memory_store(store: MemoryStore) -> None:
 
 
 # =====================================================================
-# 0. LONG-TERM MEMORY TOOLS
+# 0. LONG-TERM MEMORY & LIVE WEB SEARCH TOOLS
 # =====================================================================
 
 def remember_fact(fact: str) -> str:
@@ -42,6 +42,63 @@ def forget_fact(keyword: str) -> str:
         keyword: Word or phrase identifying the memory to delete.
     """
     return _memory_store.remove_fact(keyword)
+
+
+def web_search(query: str) -> str:
+    """Search the live internet using Google Search to get up-to-date facts, news, weather, or answers.
+
+    Args:
+        query: The search query to look up on the web.
+    """
+    if config.GEMINI_API_KEY:
+        try:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=config.GEMINI_API_KEY)
+            response = client.models.generate_content(
+                model=config.GEMINI_MODEL,
+                contents=f"Search Google and provide a concise, factual answer (2-3 sentences max) for: {query}",
+                config=types.GenerateContentConfig(
+                    tools=[{"google_search": {}}],
+                    thinking_config={"thinking_budget": 0},
+                ),
+            )
+            answer = (response.text or "").strip()
+            if answer:
+                return f"Live Google Search results for '{query}':\n{answer}"
+        except Exception:
+            pass
+
+    # Fallback: DuckDuckGo lite HTML search
+    try:
+        encoded = urllib.parse.quote_plus(query)
+        req = urllib.request.Request(
+            f"https://html.duckduckgo.com/html/?q={encoded}",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, flags=re.DOTALL)
+        cleaned = [re.sub(r"<[^>]+>", "", s).strip() for s in snippets[:3]]
+        cleaned = [c for c in cleaned if c]
+        if cleaned:
+            return f"Web search results for '{query}':\n" + "\n".join(f"- {c}" for c in cleaned)
+    except Exception as error:
+        return f"Web search failed for '{query}': {error}"
+
+    return f"No live search results found for '{query}'."
+
+
+def open_google_search(query: str) -> str:
+    """Open a Google Search results page in the laptop's web browser so the user can browse it.
+
+    Args:
+        query: The search terms to open in Google.
+    """
+    encoded = urllib.parse.quote_plus(query)
+    webbrowser.open(f"https://www.google.com/search?q={encoded}")
+    return f"Opened Google Search in the browser for '{query}'."
 
 
 # =====================================================================
@@ -384,6 +441,8 @@ def list_calendar_events(limit: int = 5) -> str:
 DEFAULT_TOOLS = [
     remember_fact,
     forget_fact,
+    web_search,
+    open_google_search,
     get_current_datetime,
     open_youtube,
     play_youtube,

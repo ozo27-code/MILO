@@ -12,7 +12,7 @@ class MicListener:
     SAMPLE_RATE = 16000
     BLOCK_MS = 100
 
-    def __init__(self, pause_seconds: float = 0.85):
+    def __init__(self, pause_seconds: float = 0.6):
         self.pause_seconds = pause_seconds
         self._noise_floor: Optional[float] = None
 
@@ -37,7 +37,7 @@ class MicListener:
 
         block_samples = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000)
         max_pause_blocks = max(1, int(self.pause_seconds * 1000 / self.BLOCK_MS))
-        max_utterance_blocks = int(15.0 * 1000 / self.BLOCK_MS)  # 15s safety cap
+        max_utterance_blocks = int(15.0 * 1000 / self.BLOCK_MS)
 
         frames: list[bytes] = []
         pre_roll: list[bytes] = []
@@ -52,7 +52,6 @@ class MicListener:
                 dtype="int16",
                 blocksize=block_samples,
             ) as stream:
-                # Quick 0.3s ambient noise calibration if not calibrated yet
                 if self._noise_floor is None:
                     calib = []
                     for _ in range(3):
@@ -84,7 +83,6 @@ class MicListener:
                             frames.extend(pre_roll)
                             silent_blocks = 0
                         else:
-                            # Slowly adapt noise floor when room is quiet
                             self._noise_floor = 0.95 * self._noise_floor + 0.05 * max(80.0, energy)
                             threshold = self._noise_floor * 2.2
                     else:
@@ -108,7 +106,6 @@ class MicListener:
 
     def _transcribe(self, sr, audio_data) -> Optional[str]:
         recognizer = sr.Recognizer()
-        # Egyptian Arabic recognizes both Arabic and common English words like "Hey Milo"
         for lang in ("ar-EG", "en-US"):
             try:
                 text = recognizer.recognize_google(audio_data, language=lang)

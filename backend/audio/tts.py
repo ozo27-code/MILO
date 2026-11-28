@@ -1,4 +1,4 @@
-"""Text-to-speech using Gemini Native Audio with persistent HTTPS connection."""
+"""Text-to-speech using Gemini Native Audio (consistent male voice) and EdgeTTS fallback."""
 
 import asyncio
 import base64
@@ -8,6 +8,7 @@ import json
 import os
 import re
 import threading
+import time
 from typing import Callable, Optional
 import urllib.request
 import wave
@@ -24,16 +25,6 @@ _UNSAFE_CHARS = re.compile(r"[*_#`~>|&<$^\\]+")
 def _clean_for_speech(text: str) -> str:
     cleaned = _UNSAFE_CHARS.sub(" ", text)
     return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def _format_tts_prompt(text: str) -> str:
-    """Wrap text in quotes so Gemini TTS vocalizes it verbatim instead of treating it as chat."""
-    safe_quote = text.replace('"', "'").strip()
-    return (
-        "Read the exact text inside the quotes out loud naturally "
-        "without answering or adding words:\n"
-        f'"{safe_quote}"'
-    )
 
 
 def _pcm_to_wav(pcm_data: bytes, sample_rate: int = 24000) -> bytes:
@@ -99,10 +90,15 @@ class EdgeTTS:
 
 
 class GeminiTTS:
-    """Expressive male voice via Gemini Native Audio with Keep-Alive connection reuse."""
+    """Consistent male voice via Gemini Native Audio with primary/backup key rotation."""
 
     HOST = "generativelanguage.googleapis.com"
     TTS_MODEL = "gemini-2.5-flash-preview-tts"
+    VOICE_LOCK_INSTRUCTION = (
+        "You are MILO, an adult male speaker. Read the user's text aloud verbatim from the very "
+        "first word to the last word in a steady, warm, natural male voice. "
+        "Never switch to a female voice, never change pitch mid-sentence, and never reply to the text."
+    )
 
     def __init__(
         self,
@@ -110,13 +106,27 @@ class GeminiTTS:
         voice_name: str = "Fenrir",
         fallback: Optional[EdgeTTS] = None,
         client=None,
+        backup_api_key: str = "",
     ):
-        self.api_key = api_key
+        primary = os.getenv("GEMINI_TTS_API_KEY", "").strip() or api_key.strip()
+        backup = (
+            backup_api_key.strip()
+            or os.getenv("GEMINI_TTS_BACKUP_API_KEY", "").strip()
+            or os.getenv("GEMINI_BACKUP_API_KEY", "").strip()
+        )
+
+        self.api_keys: list[str] = []
+        for key in (primary, backup):
+            if key and key not in self.api_keys:
+                self.api_keys.append(key)
+
+        self.api_key = self.api_keys[0] if self.api_keys else ""
         self.voice_name = voice_name
         self.fallback = fallback
         self._client = client
         self._conn: Optional[http.client.HTTPSConnection] = None
         self._conn_lock = threading.Lock()
+        self._cooldowns: dict[str, float] = {}
 
     def warmup(self) -> None:
         """Pre-establish TLS connection in the background so the first reply is fast."""
@@ -150,13 +160,16 @@ class GeminiTTS:
                         raise
         raise SpeechError("connection failed")
 
-    def _request_audio(self, prompt_text: str) -> tuple[bytes, str]:
-        if not self.api_key:
+    def _request_audio(self, text_to_read: str, api_key: str) -> tuple[bytes, str]:
+        if not api_key:
             raise SpeechError("missing GEMINI_API_KEY")
 
         path = f"/v1beta/models/{self.TTS_MODEL}:generateContent"
         payload = json.dumps({
-            "contents": [{"parts": [{"text": prompt_text}]}],
+            "systemInstruction": {
+                "parts": [{"text": self.VOICE_LOCK_INSTRUCTION}]
+            },
+            "contents": [{"parts": [{"text": text_to_read}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {
@@ -171,14 +184,17 @@ class GeminiTTS:
 
         headers = {
             "Content-Type": "application/json",
-            "x-goog-api-key": self.api_key,
+            "x-goog-api-key": api_key,
             "Connection": "keep-alive",
         }
 
         status, raw = self._post_json(path, payload, headers)
+        if status == 429:
+            self._cooldowns[api_key] = time.monotonic() + 300.0
+            raise SpeechError("QUOTA_429")
         if status >= 400:
             detail = raw.decode("utf-8", errors="ignore")
-            raise SpeechError(f"HTTP {status}: {detail[:180]}")
+            raise SpeechError(f"HTTP {status}: {detail[:120]}")
 
         data = json.loads(raw.decode("utf-8"))
         pcm_chunks = bytearray()
@@ -207,21 +223,43 @@ class GeminiTTS:
             except Exception as err:
                 print(f"\n[VOICE] ElevenLabs fallback: {err}")
 
-        try:
-            audio, reason = self._request_audio(_format_tts_prompt(cleaned))
-            if not audio:
-                statement = cleaned.replace("؟", ".").replace("?", ".").replace('"', "'").strip()
-                audio, reason = self._request_audio(f'Say verbatim: "{statement}"')
-            if audio:
-                return audio
-            raise SpeechError(f"empty audio from Gemini TTS (finishReason={reason})")
-        except Exception as error:
+        if self.fallback is not None and len(cleaned) <= 28:
+            return self.fallback.synthesize(cleaned)
+
+        now = time.monotonic()
+        active_keys = [k for k in self.api_keys if now >= self._cooldowns.get(k, 0.0)]
+
+        if not active_keys:
             if self.fallback is not None:
-                print(f"\n[VOICE] Gemini TTS fallback -> EdgeTTS: {error}")
                 return self.fallback.synthesize(cleaned)
-            if isinstance(error, SpeechError):
-                raise
-            raise SpeechError(f"Gemini TTS error: {error}") from error
+            raise SpeechError("all Gemini TTS keys are currently on quota cooldown")
+
+        last_error: Optional[Exception] = None
+        for idx, key in enumerate(active_keys):
+            key_label = "Primary" if key == self.api_key else "Backup"
+            try:
+                # Send clean text directly without mixed-language wrapper so the male voice never drifts
+                audio, reason = self._request_audio(cleaned, api_key=key)
+                if not audio:
+                    statement = cleaned.replace("؟", ".").replace("?", ".").strip()
+                    prefix = "اقرأ النص التالي بصوت رجولي ثابت:" if _ARABIC.search(statement) else "Read aloud in a steady male voice:"
+                    audio, reason = self._request_audio(f"{prefix} {statement}", api_key=key)
+                if audio:
+                    return audio
+                last_error = SpeechError(f"{key_label} key empty audio (finishReason={reason})")
+            except Exception as error:
+                last_error = error
+                if "QUOTA_429" in str(error):
+                    if idx + 1 < len(active_keys):
+                        print(f"\n[VOICE] {key_label} TTS key quota reached -> switching to backup key...")
+                    else:
+                        print("\n[VOICE] All Gemini TTS keys hit quota -> using EdgeTTS backup.")
+                elif idx + 1 < len(active_keys):
+                    print(f"\n[VOICE] {key_label} TTS key failed -> trying backup key...")
+
+        if self.fallback is not None:
+            return self.fallback.synthesize(cleaned)
+        raise SpeechError(f"Gemini TTS error: {last_error}")
 
 
 def _elevenlabs_synth(text: str, api_key: str) -> bytes:

@@ -46,11 +46,14 @@ class MILO:
         )
 
         edge_tts = EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN)
-        if config.TTS_PROVIDER == "gemini" and config.GEMINI_API_KEY:
+        if config.TTS_PROVIDER == "gemini" and (
+            config.GEMINI_TTS_API_KEY or config.GEMINI_TTS_BACKUP_API_KEY
+        ):
             self._tts_engine = GeminiTTS(
-                config.GEMINI_API_KEY,
+                config.GEMINI_TTS_API_KEY,
                 voice_name=config.GEMINI_TTS_VOICE,
                 fallback=edge_tts,
+                backup_api_key=config.GEMINI_TTS_BACKUP_API_KEY,
             )
         else:
             self._tts_engine = edge_tts
@@ -81,7 +84,12 @@ class MILO:
         self._show_ai_state()
         facts_count = len(self.memory.get_facts())
         print(f"MILO: Memory loaded ({facts_count} saved fact(s)).")
-        print(f"MILO: Voice is {'on' if self.speaker.enabled else 'off'}.")
+        if self.speaker.enabled:
+            keys_count = len(getattr(self._tts_engine, "api_keys", []))
+            tts_info = f"on (Gemini TTS, {keys_count} key(s))" if keys_count else "on (EdgeTTS)"
+            print(f"MILO: Voice is {tts_info}.")
+        else:
+            print("MILO: Voice is off.")
         print(f"MILO: Mic wake-word ('Hey MILO') is {'on' if self.voice_session.enabled else 'off'}.")
 
         if self.speaker.enabled and hasattr(self._tts_engine, "warmup"):
