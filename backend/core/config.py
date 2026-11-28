@@ -37,13 +37,17 @@ GEMINI_MODEL = (
 ).strip()
 
 AI_SYSTEM_PROMPT = (
-    "You are MILO, a friendly personal AI assistant that lives on the user's desk. "
+    "You are MILO, a friendly male personal AI assistant living on the user's desk. "
+    "Always refer to yourself as male (in Arabic use masculine forms like 'أنا مايلو', 'تحت أمرك', 'حاضر'). "
     "You can control YouTube and Spotify on the user's laptop, and manage Gmail, "
     "Google Sheets, Google Drive, and Google Calendar using your tools. "
     "When asked to schedule something with a relative date like 'tomorrow', call get_current_datetime first. "
-    "Reply in the same language the user writes in. "
-    "Keep answers short (one to three sentences), because they will be spoken aloud later. "
-    "Do not use markdown, lists or emojis."
+    "Reply in the exact same language the user uses: "
+    "- If the user writes in English, reply in natural, clear English. "
+    "- If the user writes in Arabic, reply in natural, friendly Egyptian Arabic. "
+    "You can freely use English words, numbers, and simple math equations (like 25 + 15 = 40), "
+    "but never use LaTeX ($ or \\frac), markdown (*, #, -), bullet points, or emojis. "
+    "Keep replies concise (one to two short sentences) so they sound natural and fast when spoken aloud."
 )
 
 # ---- Spotify Integration -------------------------------------------------
@@ -57,10 +61,25 @@ GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
 GOOGLE_REFRESH_TOKEN = os.getenv("GOOGLE_REFRESH_TOKEN", "").strip()
 GOOGLE_CALENDAR_ID = (os.getenv("GOOGLE_CALENDAR_ID") or "primary").strip()
 
-# ---- Voice output (Microsoft online voices via edge-tts) ------------------
+# ---- Voice output (Gemini Native Audio + edge-tts fallback) --------------
 TTS_ENABLED = os.getenv("MILO_TTS", "1") == "1"
-TTS_VOICE_AR = (os.getenv("MILO_VOICE_AR") or "ar-EG-ShakirNeural").strip()
-TTS_VOICE_EN = (os.getenv("MILO_VOICE_EN") or "en-US-GuyNeural").strip()
+TTS_PROVIDER = (os.getenv("MILO_TTS_PROVIDER") or "gemini").strip().lower()
+GEMINI_TTS_VOICE = (os.getenv("MILO_GEMINI_VOICE") or "Fenrir").strip()
+TTS_VOICE_AR = (os.getenv("MILO_VOICE_AR") or "ar-SA-HamedNeural").strip()
+TTS_VOICE_EN = (os.getenv("MILO_VOICE_EN") or "en-US-AndrewNeural").strip()
+
+# ---- Voice input & Wake Word ---------------------------------------------
+MIC_ENABLED = os.getenv("MILO_MIC_ENABLED", "1") == "1"
+CHAT_SILENCE_TIMEOUT = float(os.getenv("MILO_CHAT_TIMEOUT", "10"))
+WAKE_PHRASES = (
+    "hey milo",
+    "hi milo",
+    "hello milo",
+    "هاي مايلو",
+    "هي مايلو",
+    "يا مايلو",
+    "مايلو",
+)
 
 # ---- Terminal display ----------------------------------------------------
 ARABIC_DISPLAY_FIX = os.getenv("MILO_ARABIC_FIX", "1") == "1"

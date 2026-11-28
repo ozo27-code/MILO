@@ -1,13 +1,24 @@
-"""The MILO application: startup, command loop and shutdown."""
+"""The MILO application: startup, voice/text command loop, and shutdown."""
+
+import queue
+import threading
+from typing import Optional
 
 from . import config
 from .command_handler import CommandHandler
+from .display import prepare_for_terminal
 from ..audio.player import WindowsMp3Player
 from ..audio.speaker import Speaker
-from ..audio.tts import EdgeTTS
+from ..audio.tts import EdgeTTS, GeminiTTS
+from ..audio.voice_session import VoiceSession
 from ..hardware.service import HardwareService
-from ..integrations.gemini_client import GeminiChat
+from ..integrations.gemini_client import AIError, GeminiChat
 from ..integrations.tools import DEFAULT_TOOLS
+
+_BUILTIN_PREFIXES = (
+    "exit", "quit", "help", "time", "status", "hello",
+    "esp32", "reset", "wake", "say", "speak", "voice", "mic",
+)
 
 
 class MILO:
@@ -15,6 +26,7 @@ class MILO:
         self.name = config.APP_NAME
         self.version = config.APP_VERSION
         self.running = False
+        self._turn_lock = threading.Lock()
 
         self.hardware = None
         if config.HARDWARE_ENABLED:
@@ -28,11 +40,27 @@ class MILO:
             tools=DEFAULT_TOOLS,
         )
 
+        edge_tts = EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN)
+        if config.TTS_PROVIDER == "gemini" and config.GEMINI_API_KEY:
+            self._tts_engine = GeminiTTS(
+                config.GEMINI_API_KEY,
+                voice_name=config.GEMINI_TTS_VOICE,
+                fallback=edge_tts,
+            )
+        else:
+            self._tts_engine = edge_tts
+
         self.speaker = Speaker(
-            EdgeTTS(config.TTS_VOICE_AR, config.TTS_VOICE_EN),
+            self._tts_engine,
             WindowsMp3Player(),
             enabled=config.TTS_ENABLED,
             on_error=self._notify_voice)
+
+        self.voice_session = VoiceSession(
+            self,
+            on_utterance=self._handle_spoken_input,
+            on_log=self._notify_mic,
+        )
 
         self.commands = CommandHandler(self)
 
@@ -47,6 +75,12 @@ class MILO:
         self._start_hardware()
         self._show_ai_state()
         print(f"MILO: Voice is {'on' if self.speaker.enabled else 'off'}.")
+        print(f"MILO: Mic wake-word ('Hey MILO') is {'on' if self.voice_session.enabled else 'off'}.")
+
+        if self.speaker.enabled and hasattr(self._tts_engine, "warmup"):
+            threading.Thread(target=self._tts_engine.warmup, daemon=True).start()
+
+        self.voice_session.start()
 
         print("\nMILO: Hello! I'm ready to assist you.")
         print("Type 'help' to see available commands.\n")
@@ -68,6 +102,62 @@ class MILO:
         else:
             print("MILO: AI is off. Add GEMINI_API_KEY to your .env file to chat with me.")
 
+    def _is_builtin(self, raw: str) -> bool:
+        first_word = raw.strip().lower().split(maxsplit=1)[0] if raw.strip() else ""
+        return first_word in _BUILTIN_PREFIXES
+
+    def _handle_streaming_chat(self, text: str) -> None:
+        audio_q: queue.Queue[Optional[str]] = queue.Queue()
+
+        def chunk_iter():
+            while True:
+                item = audio_q.get()
+                if item is None:
+                    break
+                yield item
+
+        self.speaker.speak_stream(chunk_iter())
+
+        full_chunks: list[str] = []
+        try:
+            for piece in self.ai.ask_stream(text):
+                full_chunks.append(piece)
+                audio_q.put(piece)
+        except AIError as error:
+            audio_q.put(None)
+            print(f"MILO > Sorry, the AI failed: {error}")
+            return
+        finally:
+            audio_q.put(None)
+
+        reply = "".join(full_chunks).strip()
+        if reply:
+            print("MILO > " + prepare_for_terminal(reply, indent=7))
+
+    def process_input(self, command: str) -> bool:
+        """Process one user command (from keyboard or voice). Returns True if exit requested."""
+        with self._turn_lock:
+            if (
+                command.strip()
+                and not self._is_builtin(command)
+                and self.ai.available
+                and self.speaker.enabled
+            ):
+                self._handle_streaming_chat(command.strip())
+                return False
+
+            result = self.commands.handle(command)
+            if result.output:
+                print(result.output)
+            if result.speak:
+                self.speaker.speak_async(result.speak)
+            return result.exit
+
+    def _handle_spoken_input(self, text: str) -> None:
+        print(f"\nYou (Voice) > {prepare_for_terminal(text, indent=14)}")
+        self.process_input(text)
+        print("You > ", end="", flush=True)
+
     def command_loop(self):
         while self.running:
             try:
@@ -77,24 +167,21 @@ class MILO:
                 self.stop()
                 break
 
-            result = self.commands.handle(command)
-            if result.output:
-                print(result.output)
-            if result.speak:
-                self.speaker.speak_async(result.speak)
-            if result.exit:
+            if self.process_input(command):
                 self.stop()
 
     def _notify(self, text):
-        # called from the hardware thread; redraw the prompt afterwards
         print(f"\n[HW] {text}\nYou > ", end="", flush=True)
 
     def _notify_voice(self, text):
-        # called from the speaker thread; redraw the prompt afterwards
         print(f"\n[VOICE] {text}\nYou > ", end="", flush=True)
+
+    def _notify_mic(self, text):
+        print(f"\n[MIC] {text}\nYou > ", end="", flush=True)
 
     def stop(self):
         print("\nMILO > Shutting down. Goodbye!")
         self.running = False
+        self.voice_session.stop()
         if self.hardware is not None:
             self.hardware.stop()

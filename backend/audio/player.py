@@ -1,8 +1,4 @@
-"""Plays MP3 audio through the laptop speakers (Windows only, no extra packages).
-
-Later, when the MAX98357A amplifier arrives, a second player can send the audio
-to the ESP32 instead. It only needs the same method:  play(mp3_bytes).
-"""
+"""Plays WAV and MP3 audio through the laptop speakers (Windows native winmm.dll)."""
 
 import os
 import sys
@@ -14,8 +10,8 @@ from .tts import SpeechError
 class WindowsMp3Player:
     ALIAS = "milo_tts"
 
-    def play(self, mp3: bytes) -> None:
-        """Play the sound and wait until it finishes."""
+    def play(self, audio: bytes) -> None:
+        """Play WAV or MP3 bytes and wait until finished."""
         if sys.platform != "win32":
             raise SpeechError("playing sound is only supported on Windows for now")
 
@@ -25,11 +21,15 @@ class WindowsMp3Player:
         def mci(command: str) -> int:
             return winmm.mciSendStringW(command, None, 0, None)
 
-        fd, path = tempfile.mkstemp(suffix=".mp3")
+        is_wav = audio[:4] == b"RIFF"
+        suffix = ".wav" if is_wav else ".mp3"
+        media_type = "waveaudio" if is_wav else "mpegvideo"
+
+        fd, path = tempfile.mkstemp(suffix=suffix)
         try:
             with os.fdopen(fd, "wb") as file:
-                file.write(mp3)
-            if mci(f'open "{path}" type mpegvideo alias {self.ALIAS}') != 0:
+                file.write(audio)
+            if mci(f'open "{path}" type {media_type} alias {self.ALIAS}') != 0:
                 raise SpeechError("Windows could not open the audio")
             try:
                 mci(f"play {self.ALIAS} wait")

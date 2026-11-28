@@ -10,6 +10,10 @@ edge-tts
 google-api-python-client
 google-auth
 google-auth-oauthlib
+# Voice input & Wake Word (compatible with Python 3.13 on Windows)
+SpeechRecognition
+sounddevice
+numpy
 
 # Only needed to run the tests
 pytest

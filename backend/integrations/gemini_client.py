@@ -1,6 +1,6 @@
-"""Talks to the Gemini API. The rest of MILO only uses GeminiChat.ask()."""
+"""Talks to the Gemini API with low-latency streaming support."""
 
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 
 class AIError(Exception):
@@ -19,9 +19,9 @@ class GeminiChat:
         self.api_key = api_key
         self.model = model
         self.system_prompt = system_prompt
-        self._client = client  # a ready client can be injected (used by the tests)
+        self._client = client
         self.tools = tools
-        self._chat = None      # the SDK chat object keeps the conversation history
+        self._chat = None
 
     @property
     def available(self) -> bool:
@@ -46,9 +46,29 @@ class GeminiChat:
             raise AIError("the AI returned an empty answer (it may have been blocked)")
         return reply
 
+    def ask_stream(self, text: str) -> Iterator[str]:
+        """Stream text chunks as Gemini generates them so speech can start immediately."""
+        if not self.available:
+            raise AIError("no API key (add GEMINI_API_KEY to your .env file)")
+        try:
+            stream = self._get_chat().send_message_stream(text)
+            got_text = False
+            for chunk in stream:
+                piece = getattr(chunk, "text", None)
+                if piece:
+                    got_text = True
+                    yield piece
+            if not got_text:
+                raise AIError("the AI returned an empty answer (it may have been blocked)")
+        except AIError:
+            raise
+        except Exception as error:
+            raise AIError(self._explain(error)) from error
+
     def _get_chat(self):
         if self._chat is None:
-            if self._client is None:
+            is_real_client = self._client is None
+            if is_real_client:
                 try:
                     from google import genai
                 except ImportError as error:
@@ -57,9 +77,19 @@ class GeminiChat:
                         "(run: pip install google-genai)") from error
                 self._client = genai.Client(api_key=self.api_key)
 
-            chat_config = {"system_instruction": self.system_prompt}
+            chat_config: dict = {"system_instruction": self.system_prompt}
             if self.tools:
                 chat_config["tools"] = self.tools
+
+            # Disable thinking delay on real Gemini 2.5 Flash calls for instant replies
+            if is_real_client and "2.5" in self.model:
+                fast_config = {**chat_config, "thinking_config": {"thinking_budget": 0}}
+                try:
+                    self._chat = self._client.chats.create(
+                        model=self.model, config=fast_config)
+                    return self._chat
+                except Exception:
+                    pass
 
             self._chat = self._client.chats.create(
                 model=self.model, config=chat_config)

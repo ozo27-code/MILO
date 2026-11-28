@@ -1,8 +1,4 @@
-"""Handles the text typed by the user: built-in commands first, then the AI.
-
-handle() does not print or speak anything: it returns a CommandResult, and the app
-prints it (and speaks result.speak). This makes the commands easy to test.
-"""
+"""Handles the text typed or spoken by the user: built-in commands first, then the AI."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,18 +25,18 @@ esp32       - Show ESP32 connection details
 say <text>  - Send text to the ESP32 display
 speak <text>- Say a text out loud (tests the voice)
 voice       - Show if the voice is on  (voice on / voice off)
+mic         - Show if the mic is on    (mic on / mic off)
+wake        - Wake MILO into active conversation mode
 reset       - Clear the AI conversation
 exit        - Shutdown MILO
 
-Anything else you type is sent to the AI.
+Anything else you type or say is sent to the AI.
 -------------------------
 """
 
 
 class CommandHandler:
     def __init__(self, app):
-        # needs: name, version, running, hardware (HardwareService or None),
-        #        ai (GeminiChat or None), speaker (Speaker or None)
         self.app = app
 
     def handle(self, raw: str) -> CommandResult:
@@ -63,12 +59,16 @@ class CommandHandler:
             return CommandResult(self._esp32())
         if lowered == "reset":
             return CommandResult(self._reset())
+        if lowered == "wake":
+            return self._wake()
         if lowered == "say" or lowered.startswith("say "):
             return CommandResult(self._say(raw[3:].strip()))
         if lowered == "speak" or lowered.startswith("speak "):
             return self._speak(raw[5:].strip())
         if lowered == "voice" or lowered.startswith("voice "):
             return CommandResult(self._voice(lowered[5:].strip()))
+        if lowered == "mic" or lowered.startswith("mic "):
+            return CommandResult(self._mic(lowered[3:].strip()))
 
         return self._chat(raw)
 
@@ -91,6 +91,15 @@ class CommandHandler:
             return "not available"
         return "on" if speaker.enabled else "off"
 
+    def _mic_summary(self) -> str:
+        session = getattr(self.app, "voice_session", None)
+        if session is None:
+            return "not available"
+        if not session.enabled:
+            return "off"
+        mode = "active chat" if session.in_conversation else "waiting for 'Hey MILO'"
+        return f"on ({mode})"
+
     def _status(self) -> str:
         return f"""
 MILO SYSTEM STATUS
@@ -101,6 +110,7 @@ Running: {self.app.running}
 ESP32: {self._hardware_summary()}
 AI: {self._ai_summary()}
 Voice: {self._voice_summary()}
+Mic: {self._mic_summary()}
 -------------------------
 """
 
@@ -121,7 +131,7 @@ Voice: {self._voice_summary()}
             return f"MILO > Sent to ESP32: {text}"
         return "MILO > No ESP32 connected."
 
-    # ---- voice ----------------------------------------------------------
+    # ---- voice & mic ----------------------------------------------------
     def _speak(self, text: str) -> CommandResult:
         speaker = getattr(self.app, "speaker", None)
         if speaker is None:
@@ -144,6 +154,27 @@ Voice: {self._voice_summary()}
         elif argument:
             return "MILO > Usage: voice  |  voice on  |  voice off"
         return f"MILO > Voice is {'on' if speaker.enabled else 'off'}."
+
+    def _mic(self, argument: str) -> str:
+        session = getattr(self.app, "voice_session", None)
+        if session is None:
+            return "MILO > Mic is not available."
+        if argument == "on":
+            session.enabled = True
+            session.start()
+        elif argument == "off":
+            session.enabled = False
+            session.in_conversation = False
+        elif argument:
+            return "MILO > Usage: mic  |  mic on  |  mic off"
+        return f"MILO > Mic is {'on' if session.enabled else 'off'}."
+
+    def _wake(self) -> CommandResult:
+        session = getattr(self.app, "voice_session", None)
+        if session is None:
+            return CommandResult("MILO > Voice session is not available.")
+        session.wake_now()
+        return CommandResult("MILO > Awake and listening...", speak="أيوه، معاك.")
 
     # ---- AI -------------------------------------------------------------
     def _reset(self) -> str:
