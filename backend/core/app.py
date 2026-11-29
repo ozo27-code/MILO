@@ -8,6 +8,7 @@ from . import config
 from .command_handler import CommandHandler
 from .display import prepare_for_terminal
 from .memory import MemoryStore
+from ..audio.listener import MicListener
 from ..audio.player import WindowsMp3Player
 from ..audio.speaker import Speaker
 from ..audio.tts import EdgeTTS, GeminiTTS
@@ -20,6 +21,20 @@ _BUILTIN_PREFIXES = (
     "exit", "quit", "help", "time", "status", "memory", "hello",
     "esp32", "reset", "wake", "say", "speak", "voice", "mic",
 )
+
+
+class _HybridAudioPlayer:
+    """Routes audio to the ESP32 speaker when connected, otherwise laptop speakers."""
+
+    def __init__(self, hardware, fallback_player):
+        self.hardware = hardware
+        self.fallback_player = fallback_player
+
+    def play(self, audio: bytes) -> None:
+        if self.hardware is not None and self.hardware.connected:
+            self.hardware.play_audio(audio)
+        else:
+            self.fallback_player.play(audio)
 
 
 class MILO:
@@ -60,12 +75,13 @@ class MILO:
 
         self.speaker = Speaker(
             self._tts_engine,
-            WindowsMp3Player(),
+            _HybridAudioPlayer(self.hardware, WindowsMp3Player()),
             enabled=config.TTS_ENABLED,
             on_error=self._notify_voice)
 
         self.voice_session = VoiceSession(
             self,
+            listener=MicListener(hardware=self.hardware),
             on_utterance=self._handle_spoken_input,
             on_log=self._notify_mic,
         )

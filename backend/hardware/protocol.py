@@ -22,6 +22,8 @@ SENSOR = "sensor"        # sensor reading (added later, when sensors exist)
 # ---- Message types: laptop -> ESP32 -----------------------------------
 WELCOME = "welcome"      # reply to "hello"
 DISPLAY = "display"      # text to show on the OLED
+STATE = "state"          # state update: idle, listening, thinking, speaking
+AUDIO_END = "audio_end"  # end of TTS audio stream
 
 
 def build_message(msg_type: str, **fields) -> str:

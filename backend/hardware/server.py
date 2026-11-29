@@ -48,6 +48,16 @@ class HardwareServer:
         except ConnectionClosed:
             return False
 
+    async def send_audio(self, pcm_bytes: bytes) -> bool:
+        """Send raw 16kHz 16-bit mono PCM bytes to the ESP32."""
+        if self._device is None:
+            return False
+        try:
+            await self._device.send(pcm_bytes)
+            return True
+        except ConnectionClosed:
+            return False
+
     async def _handler(self, websocket: ServerConnection) -> None:
         # If the ESP32 rebooted, the old connection may still look alive.
         # The new connection always wins.
