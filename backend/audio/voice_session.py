@@ -96,11 +96,14 @@ class VoiceSession:
         speaker = getattr(self.app, "speaker", None)
         if speaker is None:
             return
+        # Wait until speaker actually starts (if triggered just before) and finishes completely
+        time.sleep(0.15)
         while speaker.is_speaking and not self._stop_event.is_set():
             self._set_state("speaking")
             time.sleep(0.08)
+        # Brief settle pause after speech ends so room echo/tail is ignored before silence timer starts
         if not self._stop_event.is_set():
-            time.sleep(0.3)
+            time.sleep(0.35)
 
     def _loop(self) -> None:
         self._log("Mic active: say 'Hey MILO' to start talking.")
@@ -113,9 +116,11 @@ class VoiceSession:
 
             if self.in_conversation:
                 self._set_state("listening")
+                silence_timeout = max(5.0, float(config.CHAT_SILENCE_TIMEOUT))
                 try:
+                    # Countdown starts right here AFTER MILO finishes speaking
                     spoken = self.listener.listen_once(
-                        timeout=config.CHAT_SILENCE_TIMEOUT,
+                        timeout=silence_timeout,
                         stop_check=lambda: self._stop_event.is_set() or not self.enabled,
                     )
                 except MicError as error:
@@ -125,17 +130,21 @@ class VoiceSession:
                     self._set_state("idle")
                     break
 
+                # If MILO started speaking while we were waiting, don't close the chat yet
+                speaker = getattr(self.app, "speaker", None)
+                if speaker is not None and speaker.is_speaking:
+                    continue
+
                 if not spoken:
                     self.in_conversation = False
                     self._set_state("idle")
-                    self._log("Chat closed due to silence. Say 'Hey MILO' to wake me.")
+                    self._log(f"Chat closed after {silence_timeout:g}s of silence. Say 'Hey MILO' to wake me.")
                     continue
 
                 if self._is_end_phrase(spoken):
                     self.in_conversation = False
                     self._set_state("idle")
                     self._log(f"Heard '{spoken}' -> closing chat.")
-                    speaker = getattr(self.app, "speaker", None)
                     if speaker:
                         speaker.speak_async("أشطا يا صاحبي، قفلت الشات.")
                     continue

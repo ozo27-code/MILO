@@ -88,7 +88,7 @@ TTS_VOICE_EN = (os.getenv("MILO_VOICE_EN") or "en-US-AndrewNeural").strip()
 
 # ---- Voice input & Wake Word ---------------------------------------------
 MIC_ENABLED = os.getenv("MILO_MIC_ENABLED", "1") == "1"
-CHAT_SILENCE_TIMEOUT = float(os.getenv("MILO_CHAT_TIMEOUT", "10"))
+CHAT_SILENCE_TIMEOUT = float(os.getenv("MILO_CHAT_TIMEOUT", "15"))
 WAKE_PHRASES = (
     "hey milo",
     "hi milo",
