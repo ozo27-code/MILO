@@ -137,7 +137,7 @@ class VoiceSession:
                     self._log(f"Heard '{spoken}' -> closing chat.")
                     speaker = getattr(self.app, "speaker", None)
                     if speaker:
-                        speaker.speak_async("تحت أمرك يا صاحبي، قفلت الشات.")
+                        speaker.speak_async("أشطا يا صاحبي، قفلت الشات.")
                     continue
 
                 _, clean_command = self._extract_after_wake_word(spoken)
@@ -171,4 +171,4 @@ class VoiceSession:
                         self._log("Wake word detected! Listening...")
                         speaker = getattr(self.app, "speaker", None)
                         if speaker and speaker.enabled:
-                            speaker.speak_async("أيوه يا صاحبي، معاك، اتفضل.")
+                            speaker.speak_async("معاك يا صاحبي، قول.")

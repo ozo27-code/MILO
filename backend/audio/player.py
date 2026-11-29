@@ -15,6 +15,9 @@ class WindowsMp3Player:
         if sys.platform != "win32":
             raise SpeechError("playing sound is only supported on Windows for now")
 
+        if not audio:
+            raise SpeechError("no audio data to play")
+
         # Fast zero-disk playback for WAV audio returned by Gemini TTS
         if audio[:4] == b"RIFF":
             import winsound

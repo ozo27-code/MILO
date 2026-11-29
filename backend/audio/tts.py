@@ -1,4 +1,4 @@
-"""Text-to-speech using Gemini Native Audio (consistent male voice) and EdgeTTS fallback."""
+"""Text-to-speech: Gemini Native Audio (Primary -> Backup) -> ElevenLabs -> EdgeTTS."""
 
 import asyncio
 import base64
@@ -39,7 +39,7 @@ def _pcm_to_wav(pcm_data: bytes, sample_rate: int = 24000) -> bytes:
 
 
 def _edge_synth(text: str, voice: str) -> bytes:
-    """Fallback synthesizer using Microsoft's online voices (edge-tts)."""
+    """Unlimited free fallback synthesizer using Microsoft's online voices (edge-tts)."""
     try:
         import edge_tts
     except ImportError as error:
@@ -90,7 +90,7 @@ class EdgeTTS:
 
 
 class GeminiTTS:
-    """Consistent male voice via Gemini Native Audio with primary/backup key rotation."""
+    """Primary Gemini Native Audio (Primary + Backup keys) -> ElevenLabs -> EdgeTTS."""
 
     HOST = "generativelanguage.googleapis.com"
     TTS_MODEL = "gemini-2.5-flash-preview-tts"
@@ -114,9 +114,13 @@ class GeminiTTS:
             or os.getenv("GEMINI_TTS_BACKUP_API_KEY", "").strip()
             or os.getenv("GEMINI_BACKUP_API_KEY", "").strip()
         )
+        env_multi = [
+            k.strip() for k in os.getenv("GEMINI_TTS_KEYS", "").split(",") if k.strip()
+        ]
 
+        # Strict priority: Primary key first, then Backup key, then any extra keys
         self.api_keys: list[str] = []
-        for key in (primary, backup):
+        for key in (primary, backup, *env_multi):
             if key and key not in self.api_keys:
                 self.api_keys.append(key)
 
@@ -127,6 +131,7 @@ class GeminiTTS:
         self._conn: Optional[http.client.HTTPSConnection] = None
         self._conn_lock = threading.Lock()
         self._cooldowns: dict[str, float] = {}
+        self._eleven_cooldown_until: float = 0.0
 
     def warmup(self) -> None:
         """Pre-establish TLS connection in the background so the first reply is fast."""
@@ -216,60 +221,63 @@ class GeminiTTS:
         if not cleaned:
             raise SpeechError("nothing to say")
 
-        eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
-        if eleven_key:
-            try:
-                return _elevenlabs_synth(cleaned, eleven_key)
-            except Exception as err:
-                print(f"\n[VOICE] ElevenLabs fallback: {err}")
-
-        if self.fallback is not None and len(cleaned) <= 28:
-            return self.fallback.synthesize(cleaned)
-
         now = time.monotonic()
+        eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+        has_eleven = bool(eleven_key and now >= self._eleven_cooldown_until)
+
+        # 1. Always try Gemini Native Audio keys first (Primary -> Backup)
         active_keys = [k for k in self.api_keys if now >= self._cooldowns.get(k, 0.0)]
-
-        if not active_keys:
-            if self.fallback is not None:
-                return self.fallback.synthesize(cleaned)
-            raise SpeechError("all Gemini TTS keys are currently on quota cooldown")
-
         last_error: Optional[Exception] = None
+
         for idx, key in enumerate(active_keys):
-            key_label = "Primary" if key == self.api_key else "Backup"
+            key_label = "Primary" if key == self.api_key else f"Backup #{idx}"
             try:
-                # Send clean text directly without mixed-language wrapper so the male voice never drifts
                 audio, reason = self._request_audio(cleaned, api_key=key)
                 if not audio:
                     statement = cleaned.replace("؟", ".").replace("?", ".").strip()
-                    prefix = "اقرأ النص التالي بصوت رجولي ثابت:" if _ARABIC.search(statement) else "Read aloud in a steady male voice:"
+                    prefix = (
+                        "اقرأ النص التالي بصوت رجولي ثابت:"
+                        if _ARABIC.search(statement)
+                        else "Read aloud in a steady male voice:"
+                    )
                     audio, reason = self._request_audio(f"{prefix} {statement}", api_key=key)
                 if audio:
                     return audio
-                last_error = SpeechError(f"{key_label} key empty audio (finishReason={reason})")
+                last_error = SpeechError(f"{key_label} empty audio (finishReason={reason})")
             except Exception as error:
                 last_error = error
+                next_target = (
+                    "next Gemini key"
+                    if idx + 1 < len(active_keys)
+                    else ("ElevenLabs" if has_eleven else "EdgeTTS")
+                )
                 if "QUOTA_429" in str(error):
-                    if idx + 1 < len(active_keys):
-                        print(f"\n[VOICE] {key_label} TTS key quota reached -> switching to backup key...")
-                    else:
-                        print("\n[VOICE] All Gemini TTS keys hit quota -> using EdgeTTS backup.")
-                elif idx + 1 < len(active_keys):
-                    print(f"\n[VOICE] {key_label} TTS key failed -> trying backup key...")
+                    print(f"\n[VOICE] Gemini {key_label} key quota reached -> switching to {next_target}...")
+                else:
+                    print(f"\n[VOICE] Gemini {key_label} key failed -> switching to {next_target}...")
 
+        # 2. Only if ALL Gemini keys failed or hit quota, fall back to ElevenLabs
+        if has_eleven:
+            try:
+                return _elevenlabs_synth(cleaned, eleven_key)
+            except Exception as err:
+                self._eleven_cooldown_until = now + 600.0
+                print(f"\n[VOICE] ElevenLabs failed/quota -> falling back to EdgeTTS ({str(err)[:60]})")
+
+        # 3. Unlimited free EdgeTTS backup
         if self.fallback is not None:
             return self.fallback.synthesize(cleaned)
-        raise SpeechError(f"Gemini TTS error: {last_error}")
+        raise SpeechError(f"TTS error: {last_error}")
 
 
 def _elevenlabs_synth(text: str, api_key: str) -> bytes:
-    """Optional ultra-realistic male voice via ElevenLabs free tier."""
-    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB").strip()
+    """Backup realistic male voice via ElevenLabs (used only when Gemini keys are exhausted)."""
+    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB").strip()  # Adam (Male)
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     payload = json.dumps({
         "text": text,
         "model_id": "eleven_flash_v2_5",
-        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+        "voice_settings": {"stability": 0.55, "similarity_boost": 0.75},
     }).encode("utf-8")
 
     req = urllib.request.Request(
