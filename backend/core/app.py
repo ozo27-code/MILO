@@ -5,7 +5,7 @@ import threading
 from typing import Optional
 
 from . import config
-from .command_handler import CommandHandler
+from .command_handler import CommandHandler, extract_emotion
 from .display import prepare_for_terminal
 from .memory import MemoryStore
 from ..audio.listener import MicListener
@@ -150,10 +150,42 @@ class MILO:
         self.speaker.speak_stream(chunk_iter())
 
         full_chunks: list[str] = []
+        prefix_buf = ""
+        header_parsed = False
+
         try:
             for piece in self.ai.ask_stream(text):
-                full_chunks.append(piece)
-                audio_q.put(piece)
+                if not header_parsed:
+                    prefix_buf += piece
+                    stripped = prefix_buf.lstrip()
+                    if not stripped:
+                        continue
+                    if not stripped.startswith("["):
+                        header_parsed = True
+                        if self.hardware is not None:
+                            self.hardware.send_emotion("neutral")
+                        full_chunks.append(prefix_buf)
+                        audio_q.put(prefix_buf)
+                    elif "]" in stripped or len(stripped) > 22:
+                        header_parsed = True
+                        emotion, clean_part = extract_emotion(prefix_buf)
+                        if self.hardware is not None:
+                            self.hardware.send_emotion(emotion)
+                        if clean_part:
+                            full_chunks.append(clean_part)
+                            audio_q.put(clean_part)
+                else:
+                    full_chunks.append(piece)
+                    audio_q.put(piece)
+
+            if not header_parsed and prefix_buf.strip():
+                emotion, clean_part = extract_emotion(prefix_buf)
+                if self.hardware is not None:
+                    self.hardware.send_emotion(emotion)
+                if clean_part:
+                    full_chunks.append(clean_part)
+                    audio_q.put(clean_part)
+
         except AIError as error:
             audio_q.put(None)
             print(f"MILO > Sorry, the AI failed: {error}")

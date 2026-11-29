@@ -2,16 +2,27 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import re
 
 from ..integrations.gemini_client import AIError
 from .display import prepare_for_terminal
 
+_EMOTION_RE = re.compile(r"^\s*\[([A-Za-z_]+)\]\s*")
+
+
+def extract_emotion(text: str) -> tuple[str, str]:
+    """Strip leading [EMOTION] tag from AI reply and return (emotion, clean_text)."""
+    match = _EMOTION_RE.match(text)
+    if match:
+        return match.group(1).lower(), text[match.end():].strip()
+    return "neutral", text.strip()
+
 
 @dataclass
 class CommandResult:
-    output: str = ""     # text to print (empty = print nothing)
-    exit: bool = False   # True = shut MILO down
-    speak: str = ""      # text to say out loud (empty = say nothing)
+    output: str = ""
+    exit: bool = False
+    speak: str = ""
 
 
 HELP_TEXT = """
@@ -190,7 +201,7 @@ Memory: {mem_count} saved fact(s)
         if session is None:
             return CommandResult("MILO > Voice session is not available.")
         session.wake_now()
-        return CommandResult("MILO > Awake and listening...", speak="أيوه، معاك.")
+        return CommandResult("MILO > Awake and listening...", speak="أيوة يا عم، إيه الدنيا؟")
 
     # ---- AI -------------------------------------------------------------
     def _reset(self) -> str:
@@ -208,7 +219,13 @@ Memory: {mem_count} saved fact(s)
                 message += "\nMILO > (To chat with me, add GEMINI_API_KEY to your .env file.)"
             return CommandResult(message)
         try:
-            reply = ai.ask(text)
+            raw_reply = ai.ask(text)
         except AIError as error:
             return CommandResult(f"MILO > Sorry, the AI failed: {error}")
+
+        emotion, reply = extract_emotion(raw_reply)
+        hardware = getattr(self.app, "hardware", None)
+        if hardware is not None:
+            hardware.send_emotion(emotion)
+
         return CommandResult("MILO > " + prepare_for_terminal(reply, indent=7), speak=reply)

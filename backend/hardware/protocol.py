@@ -23,6 +23,7 @@ SENSOR = "sensor"        # sensor reading (added later, when sensors exist)
 WELCOME = "welcome"      # reply to "hello"
 DISPLAY = "display"      # text to show on the OLED
 STATE = "state"          # state update: idle, listening, thinking, speaking
+EMOTION = "emotion"      # emotion update: happy, excited, sarcastic, sad, surprised, love, neutral
 AUDIO_END = "audio_end"  # end of TTS audio stream
 
 
@@ -33,7 +34,7 @@ def build_message(msg_type: str, **fields) -> str:
 
 def parse_message(raw: str) -> dict:
     """Turn a JSON text message into a dict. Raises ValueError if invalid."""
-    data = json.loads(raw)  # json errors are also ValueError
+    data = json.loads(raw)
     if not isinstance(data, dict) or "type" not in data:
         raise ValueError("message must be a JSON object with a 'type' field")
     return data

@@ -1,4 +1,4 @@
-"""Microphone listener supporting both ESP32 I2S mic and laptop fallback mic."""
+"""Microphone listener with far-field Auto-Gain Control (AGC) and fast wake-word detection."""
 
 import time
 from typing import Optional
@@ -12,7 +12,7 @@ class MicListener:
     SAMPLE_RATE = 16000
     BLOCK_MS = 100
 
-    def __init__(self, pause_seconds: float = 0.75, hardware=None):
+    def __init__(self, pause_seconds: float = 1.15, hardware=None):
         self.pause_seconds = pause_seconds
         self.hardware = hardware
         self._noise_floor: Optional[float] = None
@@ -21,11 +21,10 @@ class MicListener:
         self,
         timeout: Optional[float] = None,
         stop_check=None,
+        wake_mode: bool = False,
+        drain_stale: bool = False,
     ) -> Optional[str]:
-        """Record one spoken utterance and transcribe it to text.
-
-        Returns None if `timeout` elapses with silence or `stop_check()` becomes True.
-        """
+        """Record one spoken utterance and transcribe it to text."""
         try:
             import numpy as np
             import speech_recognition as sr
@@ -35,30 +34,61 @@ class MicListener:
             ) from error
 
         if self.hardware is not None and self.hardware.connected:
-            return self._listen_from_esp32(np, sr, timeout, stop_check)
-        return self._listen_from_laptop(np, sr, timeout, stop_check)
+            return self._listen_from_esp32(np, sr, timeout, stop_check, wake_mode, drain_stale)
+        return self._listen_from_laptop(np, sr, timeout, stop_check, wake_mode)
 
-    def _listen_from_esp32(self, np, sr, timeout: Optional[float], stop_check) -> Optional[str]:
+    def _normalize_far_field_pcm(self, np, pcm_data: bytes) -> bytes:
+        """Boost quiet desk-distance speech cleanly so Google STT hears clearly from 2-3 meters."""
+        samples = np.frombuffer(pcm_data, dtype=np.int16).astype(np.float32)
+        if samples.size == 0:
+            return pcm_data
+        samples -= np.mean(samples)
+        peak = float(np.max(np.abs(samples)))
+        if peak < 150.0:
+            return pcm_data
+        target_peak = 22000.0
+        gain = min(6.5, max(1.0, target_peak / peak))
+        boosted = np.clip(samples * gain, -32767.0, 32767.0).astype(np.int16)
+        return boosted.tobytes()
+
+    def _listen_from_esp32(
+        self,
+        np,
+        sr,
+        timeout: Optional[float],
+        stop_check,
+        wake_mode: bool,
+        drain_stale: bool,
+    ) -> Optional[str]:
         block_bytes = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000) * 2
-        max_pause_blocks = max(1, int(self.pause_seconds * 1000 / self.BLOCK_MS))
-        max_utterance_blocks = int(15.0 * 1000 / self.BLOCK_MS)
+        pause_s = 0.55 if wake_mode else self.pause_seconds
+        max_utt_s = 3.5 if wake_mode else 12.0
 
-        # Drain old buffered audio so we always listen to real-time speech
-        while True:
-            stale = self.hardware.read_audio_chunk(timeout=0.0)
-            if not stale:
-                break
+        max_pause_blocks = max(1, int(pause_s * 1000 / self.BLOCK_MS))
+        max_utterance_blocks = int(max_utt_s * 1000 / self.BLOCK_MS)
+
+        if drain_stale:
+            while True:
+                stale = self.hardware.read_audio_chunk(timeout=0.0)
+                if not stale:
+                    break
 
         frames: list[bytes] = []
         pre_roll: list[bytes] = []
         buf = bytearray()
         started = False
+        speech_blocks = 0
         silent_blocks = 0
+        peak_energy = 0.0
         start_time = time.monotonic()
 
-        if self._noise_floor is None:
-            self._noise_floor = 120.0
-        threshold = max(220.0, self._noise_floor * 2.0)
+        if self._noise_floor is None or self._noise_floor > 160.0:
+            self._noise_floor = 110.0
+
+        min_trig = 175.0 if wake_mode else 220.0
+        max_trig = 310.0 if wake_mode else 380.0
+        mult = 1.85 if wake_mode else 2.0
+        threshold = min(max_trig, max(min_trig, self._noise_floor * mult))
 
         while True:
             if stop_check and stop_check():
@@ -68,7 +98,7 @@ class MicListener:
             if not started and timeout is not None and (time.monotonic() - start_time) >= timeout:
                 return None
 
-            raw = self.hardware.read_audio_chunk(timeout=0.08)
+            raw = self.hardware.read_audio_chunk(timeout=0.06)
             if not raw:
                 continue
             buf.extend(raw)
@@ -77,8 +107,9 @@ class MicListener:
                 raw_bytes = bytes(buf[:block_bytes])
                 del buf[:block_bytes]
 
-                samples = np.frombuffer(raw_bytes, dtype=np.int16)
-                energy = float(np.abs(samples).mean())
+                samples = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32)
+                samples -= np.mean(samples)
+                energy = float(np.sqrt(np.mean(samples * samples)))
 
                 if not started:
                     pre_roll.append(raw_bytes)
@@ -86,35 +117,53 @@ class MicListener:
                         pre_roll.pop(0)
 
                     if energy > threshold:
-                        started = True
-                        frames.extend(pre_roll)
-                        silent_blocks = 0
+                        speech_blocks += 1
+                        if speech_blocks >= 2:
+                            started = True
+                            frames.extend(pre_roll)
+                            peak_energy = energy
+                            silent_blocks = 0
                     else:
-                        self._noise_floor = 0.92 * self._noise_floor + 0.08 * max(60.0, min(energy, 400.0))
-                        threshold = max(220.0, self._noise_floor * 2.0)
+                        speech_blocks = 0
+                        # Cap noise floor at 160 so speaker echo never blocks future wake words
+                        self._noise_floor = (
+                            0.90 * self._noise_floor + 0.10 * max(50.0, min(energy, 160.0))
+                        )
+                        threshold = min(max_trig, max(min_trig, self._noise_floor * mult))
                 else:
                     frames.append(raw_bytes)
-                    if energy > threshold * 0.72:
+                    if energy > peak_energy:
+                        peak_energy = energy
+
+                    active_floor = max(threshold * 0.65, peak_energy * 0.25)
+                    if energy > active_floor:
                         silent_blocks = 0
                     else:
                         silent_blocks += 1
 
                     if silent_blocks >= max_pause_blocks or len(frames) >= max_utterance_blocks:
-                        pcm_data = b"".join(frames)
+                        if len(frames) < 4:
+                            return None
+                        pcm_data = self._normalize_far_field_pcm(np, b"".join(frames))
                         audio_data = sr.AudioData(
                             pcm_data, sample_rate=self.SAMPLE_RATE, sample_width=2
                         )
                         return self._transcribe(sr, audio_data)
 
-    def _listen_from_laptop(self, np, sr, timeout: Optional[float], stop_check) -> Optional[str]:
+    def _listen_from_laptop(
+        self, np, sr, timeout: Optional[float], stop_check, wake_mode: bool
+    ) -> Optional[str]:
         try:
             import sounddevice as sd
         except ImportError as error:
             raise MicError("Missing sounddevice package. Run: pip install sounddevice") from error
 
+        pause_s = 0.55 if wake_mode else self.pause_seconds
+        max_utt_s = 3.5 if wake_mode else 12.0
+
         block_samples = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000)
-        max_pause_blocks = max(1, int(self.pause_seconds * 1000 / self.BLOCK_MS))
-        max_utterance_blocks = int(15.0 * 1000 / self.BLOCK_MS)
+        max_pause_blocks = max(1, int(pause_s * 1000 / self.BLOCK_MS))
+        max_utterance_blocks = int(max_utt_s * 1000 / self.BLOCK_MS)
 
         frames: list[bytes] = []
         pre_roll: list[bytes] = []
@@ -134,9 +183,9 @@ class MicListener:
                     for _ in range(3):
                         chunk, _ = stream.read(block_samples)
                         calib.append(float(np.abs(chunk).mean()))
-                    self._noise_floor = max(120.0, sum(calib) / len(calib))
+                    self._noise_floor = max(100.0, sum(calib) / len(calib))
 
-                threshold = self._noise_floor * 2.2
+                threshold = self._noise_floor * 2.0
 
                 while True:
                     if stop_check and stop_check():
@@ -157,8 +206,8 @@ class MicListener:
                             frames.extend(pre_roll)
                             silent_blocks = 0
                         else:
-                            self._noise_floor = 0.95 * self._noise_floor + 0.05 * max(80.0, energy)
-                            threshold = self._noise_floor * 2.2
+                            self._noise_floor = 0.95 * self._noise_floor + 0.05 * max(70.0, energy)
+                            threshold = self._noise_floor * 2.0
                     else:
                         frames.append(raw_bytes)
                         if energy > threshold * 0.75:
@@ -172,7 +221,7 @@ class MicListener:
 
         if not frames:
             return None
-        pcm_data = b"".join(frames)
+        pcm_data = self._normalize_far_field_pcm(np, b"".join(frames))
         audio_data = sr.AudioData(pcm_data, sample_rate=self.SAMPLE_RATE, sample_width=2)
         return self._transcribe(sr, audio_data)
 

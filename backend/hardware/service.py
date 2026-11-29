@@ -146,6 +146,18 @@ class HardwareService:
         except Exception:
             return False
 
+    def send_emotion(self, emotion: str) -> bool:
+        """Send Gemini reply emotion so ESP32 updates eyes & expression while speaking."""
+        if not self.connected or self._loop is None:
+            return False
+        future = asyncio.run_coroutine_threadsafe(
+            self._server.send(protocol.EMOTION, emotion=emotion.strip().lower()), self._loop
+        )
+        try:
+            return future.result(timeout=1)
+        except Exception:
+            return False
+
     def play_audio(self, audio: bytes) -> None:
         """Stream synthesized WAV/MP3 audio to the ESP32 ring buffer smoothly."""
         if not self.connected or self._loop is None or not audio:
@@ -166,14 +178,12 @@ class HardwareService:
             self.clear_audio_queue()
 
     async def _stream_pcm_coro(self, pcm_16k: bytes) -> None:
-        # 4096 bytes = 128 ms per Wi-Fi frame (fewer packets = zero Wi-Fi jitter)
         chunk_size = 4096
         bytes_per_sec = protocol.AUDIO_SAMPLE_RATE * protocol.AUDIO_SAMPLE_WIDTH
         chunk_duration = chunk_size / bytes_per_sec
         total_len = len(pcm_16k)
         offset = 0
 
-        # Pre-fill 3 chunks (~384 ms) immediately into ESP32 ring buffer
         burst_chunks = 3
         sent_chunks = 0
         pace_start = time.monotonic()
@@ -195,7 +205,6 @@ class HardwareService:
                     await asyncio.sleep(delay)
 
         await self._server.send(protocol.AUDIO_END)
-        # Wait for the ~384ms buffered audio on ESP32 to finish playing before opening mic
         await asyncio.sleep(0.42)
 
     # ---- receiving mic audio from ESP32 ---------------------------------
