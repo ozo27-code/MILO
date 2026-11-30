@@ -137,5 +137,14 @@ WAKE_PHRASES = (
     "إيه يا مايلو",
 )
 
+# ---- Microphone tuning (ESP32 mic) ---------------------------------------
+# All can be overridden in .env. Raise a number or lower it if MILO misses you / hears noise.
+MIC_MIN_FLOOR = float(os.getenv("MILO_MIC_MIN_FLOOR", "15"))        # lowest "room noise" level assumed
+MIC_START_OFFSET = float(os.getenv("MILO_MIC_START_OFFSET", "50"))  # how far above noise = you are speaking
+MIC_STOP_OFFSET = float(os.getenv("MILO_MIC_STOP_OFFSET", "25"))    # how far above noise = still speaking
+MIC_MAX_GAIN = float(os.getenv("MILO_MIC_MAX_GAIN", "12"))          # max volume boost before sending to Google
+MIC_SAVE_DEBUG = os.getenv("MILO_MIC_SAVE", "0") == "1"             # save last_mic.wav = exactly what Google heard
+MIC_DEBUG = os.getenv("MILO_MIC_DEBUG", "0") == "1"                 # print live mic levels while idle
+
 # ---- Terminal display ----------------------------------------------------
 ARABIC_DISPLAY_FIX = os.getenv("MILO_ARABIC_FIX", "1") == "1"

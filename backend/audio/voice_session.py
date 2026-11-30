@@ -1,4 +1,4 @@
-"""Wake-word ('Hey MILO') and continuous conversation manager with zero tail-cutoff."""
+"""Wake-word ('Hey MILO') and continuous conversation manager with true silence tracking."""
 
 import random
 import re
@@ -59,7 +59,7 @@ _GOODBYE_REPLIES = (
 
 
 class VoiceSession:
-    """Manages IDLE (wake-word) <-> ACTIVE (continuous chat until silence timeout)."""
+    """Manages IDLE (wake-word) <-> ACTIVE (continuous chat until true silence timeout)."""
 
     def __init__(
         self,
@@ -145,7 +145,7 @@ class VoiceSession:
 
         hardware = getattr(self.app, "hardware", None)
         if hardware is not None and hardware.connected:
-            time.sleep(0.45)
+            time.sleep(0.42)
         else:
             time.sleep(0.20)
         return True
@@ -173,13 +173,21 @@ class VoiceSession:
             just_spoke = self._wait_until_done_speaking()
 
             if self.in_conversation:
+                was_listening = (self.state == "listening")
                 self._set_state("listening")
-                if just_spoke:
-                    time.sleep(0.18)
+                if not was_listening:
+                    time.sleep(0.22)
+                self.listener.drain_buffer()
 
-                silence_timeout = max(12.0, float(config.CHAT_SILENCE_TIMEOUT))
+                silence_timeout = max(15.0, float(config.CHAT_SILENCE_TIMEOUT))
                 deadline = time.monotonic() + silence_timeout
                 spoken: Optional[str] = None
+                speech_detected = False
+                unrecognized_retries = 0
+
+                def _on_speech_start() -> None:
+                    nonlocal speech_detected
+                    speech_detected = True
 
                 while not self._stop_event.is_set() and self.in_conversation:
                     remaining = deadline - time.monotonic()
@@ -190,14 +198,15 @@ class VoiceSession:
                     if speaker is not None and speaker.is_speaking:
                         break
 
+                    speech_detected = False
                     try:
                         spoken = self.listener.listen_once(
                             timeout=remaining,
                             stop_check=lambda: self._stop_event.is_set() or not self.enabled,
                             wake_mode=False,
-                            drain_stale=just_spoke,
+                            drain_stale=False,
+                            on_speech_start=_on_speech_start,
                         )
-                        just_spoke = False
                     except MicError as error:
                         self._log(str(error))
                         self.enabled = False
@@ -207,6 +216,13 @@ class VoiceSession:
                         break
 
                     if spoken:
+                        break
+
+                    # Never count speaking/STT time as silence; grant up to 3 retry windows if unintelligible
+                    if speech_detected and unrecognized_retries < 3:
+                        unrecognized_retries += 1
+                        deadline = time.monotonic() + 12.0
+                    else:
                         break
 
                 if not self.enabled:
