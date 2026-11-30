@@ -5,13 +5,19 @@ python-dotenv
 arabic-reshaper
 python-bidi
 edge-tts
+av
+
+# Integrations (Spotify & Screen Vision)
+spotipy
+pillow
 
 # Google Workspace APIs (Gmail, Sheets, Calendar, Drive)
 google-api-python-client
 google-auth
 google-auth-oauthlib
+
 # Voice input & Wake Word (compatible with Python 3.13 on Windows)
-SpeechRecognition
+SpeechRecognition>=3.10.4
 sounddevice
 numpy
 

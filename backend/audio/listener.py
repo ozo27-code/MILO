@@ -228,12 +228,17 @@ class MicListener:
     def _transcribe(self, sr, audio_data) -> Optional[str]:
         recognizer = sr.Recognizer()
         for lang in ("ar-EG", "en-US"):
-            try:
-                text = recognizer.recognize_google(audio_data, language=lang)
-                if text and text.strip():
-                    return text.strip()
-            except sr.UnknownValueError:
-                continue
-            except sr.RequestError as error:
-                raise MicError(f"Speech recognition service unreachable: {error}") from error
+            for attempt in range(2):
+                try:
+                    text = recognizer.recognize_google(audio_data, language=lang)
+                    if text and text.strip():
+                        return text.strip()
+                    break
+                except sr.UnknownValueError:
+                    break
+                except sr.RequestError:
+                    if attempt == 0:
+                        time.sleep(0.3)
+                        continue
+                    return None
         return None

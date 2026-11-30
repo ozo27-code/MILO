@@ -1,13 +1,13 @@
-"""Built-in tools exposed to Gemini (Spotify, YouTube, Web Search, Memory, Google Workspace)."""
+"""Built-in tools exposed to Gemini (Screen Vision, Spotify, YouTube, Web Search, Memory, Google Workspace)."""
 
 from datetime import datetime
-import json
 import re
 import urllib.parse
 import urllib.request
 import webbrowser
 
 from ..core import config
+from .screen_vision import analyze_screen
 from .spotify_player import control_spotify, open_spotify, play_spotify
 
 _memory_store = None
@@ -300,6 +300,7 @@ def search_drive_files(query: str) -> str:
 
 # ---- Exported tool list (deduplicated by function name) ------------------
 _RAW_TOOLS = [
+    analyze_screen,
     remember_fact,
     forget_fact,
     get_current_datetime,
