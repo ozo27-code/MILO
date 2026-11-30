@@ -46,3 +46,11 @@ dist/
 firmware/esp32/milo_firmware/secrets.h
 # MILO personal memory & chat history
 data/
+# MILO local auto-launcher & cache
+hotspot_auto_launcher.ps1
+usb_auto_launcher.ps1
+start_milo.bat
+milo_mac.txt
+watcher.log
+.spotify_cache
+
