@@ -1,4 +1,4 @@
-"""Wake-word ('Hey MILO') and continuous follow-up conversation manager."""
+"""Wake-word ('Hey MILO') and instant continuous conversation manager."""
 
 import random
 import re
@@ -28,19 +28,18 @@ _END_CHAT_PHRASES = (
     "bye milo",
 )
 
+# Ultra-short wake replies so MILO opens the mic immediately without talking over you
 _WAKE_REPLIES = (
-    "أيوة يا عم، إيه الدنيا؟",
-    "صاحي والله، ارغي!",
-    "معاك يا اسطى، قول.",
-    "ها، خير يا رب؟",
-    "سمعتك، شبيك لبيك لا بهزر قول عايز إيه.",
+    "أيوة؟",
+    "معاك.",
+    "ها، قول؟",
+    "سامعك.",
 )
 
 _GOODBYE_REPLIES = (
-    "خلصانة، هروح ألعب شوية لحد ما تحتاجني.",
-    "قشطا، فصلت وداني، لما تعوزني اندهلي.",
-    "تمام يا عم، سلام مؤقت.",
-    "ماشي، هرجع أريح شوية ع المكتب.",
+    "خلصانة، قفلت الشات.",
+    "قشطا، لما تعوزني اندهلي.",
+    "تمام، سلام مؤقت.",
 )
 
 
@@ -119,15 +118,17 @@ class VoiceSession:
         )
 
     def _wait_until_done_speaking(self) -> bool:
-        """Wait only if MILO is currently speaking. Returns True if speech was awaited."""
+        """Wait while MILO speaks, then immediately release the mic with zero dead time."""
         speaker = getattr(self.app, "speaker", None)
         if speaker is None or not speaker.is_speaking:
             return False
         while speaker.is_speaking and not self._stop_event.is_set():
             self._set_state("speaking")
-            time.sleep(0.08)
-        if not self._stop_event.is_set():
-            time.sleep(0.60)
+            time.sleep(0.05)
+        # HardwareService already clears echo and waits for ESP32 buffer drain before ending playback
+        hardware = getattr(self.app, "hardware", None)
+        if hardware is None or not hardware.connected:
+            time.sleep(0.25)
         return True
 
     def _loop(self) -> None:
@@ -139,8 +140,7 @@ class VoiceSession:
                 time.sleep(0.2)
                 continue
 
-            if self._wait_until_done_speaking():
-                need_drain = True
+            self._wait_until_done_speaking()
 
             if self.in_conversation:
                 self._set_state("listening")
@@ -158,13 +158,13 @@ class VoiceSession:
                         break
 
                     try:
+                        # Do NOT drain live speech that arrived right after MILO finished talking
                         spoken = self.listener.listen_once(
                             timeout=remaining,
                             stop_check=lambda: self._stop_event.is_set() or not self.enabled,
                             wake_mode=False,
-                            drain_stale=need_drain,
+                            drain_stale=False,
                         )
-                        need_drain = False
                     except MicError as error:
                         self._log(str(error))
                         self.enabled = False
@@ -186,7 +186,6 @@ class VoiceSession:
                 if not spoken:
                     self.in_conversation = False
                     self._set_state("idle")
-                    need_drain = True
                     self._log(f"Chat closed after {silence_timeout:g}s of silence. Say 'يا مايلو' to wake me.")
                     continue
 
@@ -196,22 +195,20 @@ class VoiceSession:
                     self._log(f"Heard '{spoken}' -> chat closed. Waiting for wake word ('يا مايلو')...")
                     if speaker and speaker.enabled:
                         speaker.speak_async(random.choice(_GOODBYE_REPLIES))
-                        time.sleep(0.25)
+                        time.sleep(0.15)
                         self._wait_until_done_speaking()
-                    need_drain = True
                     continue
 
                 _, clean_command = self._extract_after_wake_word(spoken)
                 if clean_command and self.on_utterance:
                     self._set_state("thinking")
                     self.on_utterance(clean_command)
-                    time.sleep(0.20)
-                    need_drain = True
+                    time.sleep(0.10)
             else:
                 self._set_state("idle")
                 hardware = getattr(self.app, "hardware", None)
                 if hardware is not None and not hardware.connected:
-                    time.sleep(0.4)
+                    time.sleep(0.3)
                     need_drain = True
                     continue
 
@@ -234,17 +231,16 @@ class VoiceSession:
                 woke, command = self._extract_after_wake_word(heard)
                 if woke:
                     self.in_conversation = True
-                    self._set_state("listening")
                     if command and self.on_utterance:
                         self._log(f"Wake word detected! Command: {command}")
                         self._set_state("thinking")
                         self.on_utterance(command)
-                        time.sleep(0.20)
+                        time.sleep(0.10)
                     else:
                         self._log("Wake word detected! Listening...")
                         speaker = getattr(self.app, "speaker", None)
                         if speaker and speaker.enabled:
                             speaker.speak_async(random.choice(_WAKE_REPLIES))
-                            time.sleep(0.25)
+                            time.sleep(0.15)
                             self._wait_until_done_speaking()
-                    need_drain = True
+                        self._set_state("listening")
