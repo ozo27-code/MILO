@@ -1,459 +1,324 @@
-"""All action tools that Gemini can call automatically for MILO."""
+"""Built-in tools exposed to Gemini (Spotify, YouTube, Web Search, Memory, Google Workspace)."""
 
-import base64
+from datetime import datetime
 import json
 import re
 import urllib.parse
 import urllib.request
 import webbrowser
-from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 
 from ..core import config
-from ..core.memory import MemoryStore
-from .google_auth import get_google_service, is_google_configured
+from .spotify_player import control_spotify, open_spotify, play_spotify
 
-_memory_store = MemoryStore()
+_memory_store = None
 
 
-def set_memory_store(store: MemoryStore) -> None:
-    """Attach the active MemoryStore instance used by memory tools."""
+def set_memory_store(store) -> None:
+    """Attach the active MemoryStore instance from MILO startup."""
     global _memory_store
     _memory_store = store
 
 
-# =====================================================================
-# 0. LONG-TERM MEMORY & LIVE WEB SEARCH TOOLS
-# =====================================================================
-
+# ---- Memory Tools --------------------------------------------------------
 def remember_fact(fact: str) -> str:
-    """Save an important fact, preference, name, or detail about the user into long-term memory.
+    """Save an important personal fact, preference, or detail about the user to long-term memory.
 
     Args:
-        fact: A clear, concise sentence describing what to remember about the user.
+        fact: A short, clear statement about the user to remember.
     """
-    return _memory_store.add_fact(fact)
+    clean = fact.strip()
+    if not clean:
+        return "No fact provided."
+    if _memory_store is None:
+        return "Memory store is not initialized."
+
+    for method_name in ("add_fact", "remember", "save_fact", "add"):
+        fn = getattr(_memory_store, method_name, None)
+        if callable(fn):
+            fn(clean)
+            return f"Saved to memory: {clean}"
+    return "Could not save fact: unsupported MemoryStore interface."
 
 
-def forget_fact(keyword: str) -> str:
-    """Remove saved memories matching a keyword when the user asks to forget something.
+def forget_fact(fact: str) -> str:
+    """Remove a saved fact from the user's long-term memory.
 
     Args:
-        keyword: Word or phrase identifying the memory to delete.
+        fact: The fact or keyword to remove from memory.
     """
-    return _memory_store.remove_fact(keyword)
+    clean = fact.strip()
+    if not clean:
+        return "No fact provided."
+    if _memory_store is None:
+        return "Memory store is not initialized."
+
+    for method_name in ("remove_fact", "delete_fact", "forget", "remove"):
+        fn = getattr(_memory_store, method_name, None)
+        if callable(fn):
+            removed = fn(clean)
+            return f"Removed from memory: {clean}" if removed is not False else f"No matching fact found for '{clean}'."
+    return "Could not remove fact: unsupported MemoryStore interface."
+
+
+# ---- Date, Time & Web Search ---------------------------------------------
+def get_current_datetime() -> str:
+    """Get the current local date, day of the week, and time."""
+    now = datetime.now()
+    return now.strftime("%A, %Y-%m-%d %I:%M:%S %p")
 
 
 def web_search(query: str) -> str:
-    """Search the live internet using Google Search to get up-to-date facts, news, weather, or answers.
+    """Search the internet for current information, news, prices, weather, or facts.
 
     Args:
-        query: The search query to look up on the web.
+        query: The search query string.
     """
-    if config.GEMINI_API_KEY:
-        try:
-            from google import genai
-            from google.genai import types
+    q = query.strip()
+    if not q:
+        return "Empty search query."
 
-            client = genai.Client(api_key=config.GEMINI_API_KEY)
-            response = client.models.generate_content(
-                model=config.GEMINI_MODEL,
-                contents=f"Search Google and provide a concise, factual answer (2-3 sentences max) for: {query}",
-                config=types.GenerateContentConfig(
-                    tools=[{"google_search": {}}],
-                    thinking_config={"thinking_budget": 0},
-                ),
-            )
-            answer = (response.text or "").strip()
-            if answer:
-                return f"Live Google Search results for '{query}':\n{answer}"
-        except Exception:
-            pass
-
-    # Fallback: DuckDuckGo lite HTML search
+    encoded = urllib.parse.quote(q)
+    url = f"https://html.duckduckgo.com/html/?q={encoded}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+    )
     try:
-        encoded = urllib.parse.quote_plus(query)
-        req = urllib.request.Request(
-            f"https://html.duckduckgo.com/html/?q={encoded}",
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-        )
         with urllib.request.urlopen(req, timeout=6) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
-        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, flags=re.DOTALL)
-        cleaned = [re.sub(r"<[^>]+>", "", s).strip() for s in snippets[:3]]
-        cleaned = [c for c in cleaned if c]
-        if cleaned:
-            return f"Web search results for '{query}':\n" + "\n".join(f"- {c}" for c in cleaned)
-    except Exception as error:
-        return f"Web search failed for '{query}': {error}"
 
-    return f"No live search results found for '{query}'."
+        titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', html, flags=re.S)
+        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, flags=re.S)
+
+        results = []
+        for i in range(min(4, len(titles))):
+            title = re.sub(r"<.*?>", "", titles[i]).strip()
+            snippet = re.sub(r"<.*?>", "", snippets[i]).strip() if i < len(snippets) else ""
+            if title:
+                results.append(f"- {title}: {snippet}" if snippet else f"- {title}")
+
+        if results:
+            return "Search results:\n" + "\n".join(results)
+        return f"No clear web results found for '{q}'."
+    except Exception as error:
+        return f"Web search failed: {error}"
 
 
 def open_google_search(query: str) -> str:
-    """Open a Google Search results page in the laptop's web browser so the user can browse it.
+    """Open a Google search page in the user's web browser.
 
     Args:
-        query: The search terms to open in Google.
+        query: What to search for on Google.
     """
-    encoded = urllib.parse.quote_plus(query)
+    q = query.strip()
+    if not q:
+        webbrowser.open("https://www.google.com")
+        return "Opened Google."
+    encoded = urllib.parse.quote(q)
     webbrowser.open(f"https://www.google.com/search?q={encoded}")
-    return f"Opened Google Search in the browser for '{query}'."
+    return f"Opened Google search for '{q}'."
 
 
-# =====================================================================
-# 1. TIME & LAPTOP MEDIA CONTROL (YOUTUBE & SPOTIFY)
-# =====================================================================
-
-def get_current_datetime() -> str:
-    """Return the current local date, day of the week, and time."""
-    return datetime.now().strftime("%A, %Y-%m-%d %I:%M %p")
-
-
+# ---- YouTube Control -----------------------------------------------------
 def open_youtube() -> str:
-    """Open the YouTube homepage in the laptop's default web browser."""
+    """Open YouTube in the user's web browser."""
     webbrowser.open("https://www.youtube.com")
-    return "Opened YouTube on the laptop."
+    return "Opened YouTube."
 
 
 def play_youtube(query: str) -> str:
-    """Search YouTube for a specific video or song and open the top result directly so it plays.
+    """Search and play a video or song on YouTube in the browser.
 
     Args:
-        query: The video, song, or channel name to play on YouTube.
+        query: The video or song name to play on YouTube.
     """
-    encoded = urllib.parse.quote_plus(query)
-    search_url = f"https://www.youtube.com/results?search_query={encoded}"
+    q = query.strip()
+    if not q:
+        return open_youtube()
+
+    encoded = urllib.parse.quote(q)
     try:
         req = urllib.request.Request(
-            search_url,
+            f"https://www.youtube.com/results?search_query={encoded}",
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
         match = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
         if match:
-            webbrowser.open(f"https://www.youtube.com/watch?v={match.group(1)}")
-            return f"Opened and started playing '{query}' on YouTube."
+            video_id = match.group(1)
+            webbrowser.open(f"https://www.youtube.com/watch?v={video_id}&autoplay=1")
+            return f"Playing '{q}' on YouTube."
     except Exception:
         pass
 
-    webbrowser.open(search_url)
-    return f"Opened YouTube search results for '{query}'."
+    webbrowser.open(f"https://www.youtube.com/results?search_query={encoded}")
+    return f"Opened YouTube search for '{q}'."
 
 
-def open_spotify() -> str:
-    """Open Spotify on the laptop."""
-    webbrowser.open("https://open.spotify.com")
-    return "Opened Spotify on the laptop."
-
-
-def play_spotify(query: str) -> str:
-    """Search for a song, artist, or playlist on Spotify and open it on the laptop.
-
-    Args:
-        query: Song title, artist name, or mood to play on Spotify.
-    """
-    if config.SPOTIFY_CLIENT_ID and config.SPOTIFY_CLIENT_SECRET:
-        try:
-            track_url, track_name = _find_spotify_track(query)
-            if track_url:
-                webbrowser.open(track_url)
-                return f"Opened '{track_name}' on Spotify."
-        except Exception:
-            pass
-
-    encoded = urllib.parse.quote(query)
-    webbrowser.open(f"https://open.spotify.com/search/{encoded}")
-    return f"Opened Spotify search for '{query}'."
-
-
-def _find_spotify_track(query: str) -> tuple[str | None, str | None]:
-    auth_str = f"{config.SPOTIFY_CLIENT_ID}:{config.SPOTIFY_CLIENT_SECRET}"
-    b64_auth = base64.b64encode(auth_str.encode()).decode()
-
-    token_req = urllib.request.Request(
-        "https://accounts.spotify.com/api/token",
-        data=b"grant_type=client_credentials",
-        headers={
-            "Authorization": f"Basic {b64_auth}",
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-    )
-    with urllib.request.urlopen(token_req, timeout=5) as resp:
-        token = json.loads(resp.read().decode())["access_token"]
-
-    q = urllib.parse.quote_plus(query)
-    search_req = urllib.request.Request(
-        f"https://api.spotify.com/v1/search?q={q}&type=track&limit=1",
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    with urllib.request.urlopen(search_req, timeout=5) as resp:
-        data = json.loads(resp.read().decode())
-
-    items = data.get("tracks", {}).get("items", [])
-    if not items:
-        return None, None
-    track = items[0]
-    artist = track["artists"][0]["name"] if track.get("artists") else ""
-    url = track.get("external_urls", {}).get("spotify")
-    return url, f"{track['name']} by {artist}".strip()
-
-
-# =====================================================================
-# 2. GMAIL TOOLS
-# =====================================================================
-
-def get_unread_emails(max_results: int = 5) -> str:
-    """Fetch recent unread emails from the user's Gmail inbox.
-
-    Args:
-        max_results: Number of unread emails to summarize (default 5).
-    """
-    if not is_google_configured():
-        return "Gmail is not configured yet in .env."
+# ---- Google Workspace (Calendar, Gmail, Drive, Sheets) -------------------
+def _get_google_creds():
+    if not (config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET and config.GOOGLE_REFRESH_TOKEN):
+        return None
     try:
-        service = get_google_service("gmail", "v1")
-        res = service.users().messages().list(
-            userId="me", q="is:unread in:inbox", maxResults=max_results
-        ).execute()
-        messages = res.get("messages", [])
-        if not messages:
-            return "You have no unread emails."
+        from google.oauth2.credentials import Credentials
 
-        summaries = []
+        return Credentials(
+            token=None,
+            refresh_token=config.GOOGLE_REFRESH_TOKEN,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=config.GOOGLE_CLIENT_ID,
+            client_secret=config.GOOGLE_CLIENT_SECRET,
+        )
+    except Exception:
+        return None
+
+
+def list_calendar_events(max_results: int = 5) -> str:
+    """List upcoming events from the user's Google Calendar.
+
+    Args:
+        max_results: Maximum number of upcoming events to fetch.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "Google Workspace is not configured in .env."
+    try:
+        from googleapiclient.discovery import build
+
+        service = build("calendar", "v3", credentials=creds)
+        now_iso = datetime.utcnow().isoformat() + "Z"
+        events_result = (
+            service.events()
+            .list(
+                calendarId=config.GOOGLE_CALENDAR_ID,
+                timeMin=now_iso,
+                maxResults=max(1, min(20, max_results)),
+                singleEvents=True,
+                orderBy="startTime",
+            )
+            .execute()
+        )
+        events = events_result.get("items", [])
+        if not events:
+            return "No upcoming events found."
+        lines = []
+        for ev in events:
+            start = ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date", "")
+            lines.append(f"- {ev.get('summary', '(No title)')} at {start}")
+        return "\n".join(lines)
+    except Exception as error:
+        return f"Calendar error: {error}"
+
+
+def create_calendar_event(summary: str, start_iso: str, end_iso: str, description: str = "") -> str:
+    """Create a new event on the user's Google Calendar.
+
+    Args:
+        summary: Title of the calendar event.
+        start_iso: Start datetime in ISO 8601 format (e.g. '2026-11-30T18:00:00+02:00').
+        end_iso: End datetime in ISO 8601 format (e.g. '2026-11-30T19:00:00+02:00').
+        description: Optional event details.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "Google Workspace is not configured in .env."
+    try:
+        from googleapiclient.discovery import build
+
+        service = build("calendar", "v3", credentials=creds)
+        body = {
+            "summary": summary,
+            "description": description,
+            "start": {"dateTime": start_iso},
+            "end": {"dateTime": end_iso},
+        }
+        created = service.events().insert(calendarId=config.GOOGLE_CALENDAR_ID, body=body).execute()
+        return f"Created calendar event '{created.get('summary')}'."
+    except Exception as error:
+        return f"Failed to create event: {error}"
+
+
+def list_recent_emails(max_results: int = 5) -> str:
+    """List subjects and senders of recent Gmail messages.
+
+    Args:
+        max_results: Number of recent emails to retrieve.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "Google Workspace is not configured in .env."
+    try:
+        from googleapiclient.discovery import build
+
+        service = build("gmail", "v1", credentials=creds)
+        resp = service.users().messages().list(userId="me", maxResults=max(1, min(15, max_results))).execute()
+        messages = resp.get("messages", [])
+        if not messages:
+            return "No recent emails."
+        out = []
         for msg in messages:
-            detail = service.users().messages().get(
-                userId="me",
-                id=msg["id"],
-                format="metadata",
-                metadataHeaders=["From", "Subject"],
-            ).execute()
-            headers = {
-                h["name"]: h["value"]
-                for h in detail.get("payload", {}).get("headers", [])
-            }
-            sender = headers.get("From", "Unknown")
-            subject = headers.get("Subject", "(No Subject)")
-            snippet = detail.get("snippet", "")[:100]
-            summaries.append(f"From {sender} | Subject: {subject} | Preview: {snippet}")
-        return "\n".join(summaries)
+            detail = (
+                service.users()
+                .messages()
+                .get(userId="me", id=msg["id"], format="metadata", metadataHeaders=["From", "Subject"])
+                .execute()
+            )
+            headers = {h["name"]: h["value"] for h in detail.get("payload", {}).get("headers", [])}
+            out.append(f"- From: {headers.get('From', '?')} | Subject: {headers.get('Subject', '(No subject)')}")
+        return "\n".join(out)
     except Exception as error:
         return f"Gmail error: {error}"
 
 
-def send_email(to_email: str, subject: str, body: str) -> str:
-    """Send an email via the user's Gmail account.
-
-    Args:
-        to_email: Recipient's plain email address (e.g., 'ahmed@gmail.com').
-        subject: Email subject line.
-        body: Plain-text email message body.
-    """
-    if not is_google_configured():
-        return "Gmail is not configured yet in .env."
-    try:
-        service = get_google_service("gmail", "v1")
-        message = EmailMessage()
-        message.set_content(body)
-        message["To"] = to_email
-        message["Subject"] = subject
-
-        raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
-        service.users().messages().send(
-            userId="me", body={"raw": raw}
-        ).execute()
-        return f"Email sent successfully to {to_email} with subject '{subject}'."
-    except Exception as error:
-        return f"Failed to send email: {error}"
-
-
-# =====================================================================
-# 3. GOOGLE SHEETS & GOOGLE DRIVE TOOLS
-# =====================================================================
-
-def search_google_drive(query: str, max_results: int = 5) -> str:
-    """Search Google Drive for files, spreadsheets, or docs by name.
+def search_drive_files(query: str) -> str:
+    """Search for files in the user's Google Drive by name.
 
     Args:
         query: File name or keyword to search for in Google Drive.
-        max_results: Maximum number of matching files to return.
     """
-    if not is_google_configured():
-        return "Google Drive is not configured yet in .env."
+    creds = _get_google_creds()
+    if creds is None:
+        return "Google Workspace is not configured in .env."
     try:
-        service = get_google_service("drive", "v3")
+        from googleapiclient.discovery import build
+
+        service = build("drive", "v3", credentials=creds)
         safe_q = query.replace("'", "\\'")
-        res = service.files().list(
-            q=f"name contains '{safe_q}' and trashed = false",
-            pageSize=max_results,
-            fields="files(id, name, mimeType, webViewLink)",
-        ).execute()
-        files = res.get("files", [])
+        resp = (
+            service.files()
+            .list(q=f"name contains '{safe_q}' and trashed = false", pageSize=5, fields="files(id, name, webViewLink)")
+            .execute()
+        )
+        files = resp.get("files", [])
         if not files:
-            return f"No files matching '{query}' found in Google Drive."
-        return "\n".join(
-            f"- {f['name']} (ID: {f['id']}, Link: {f.get('webViewLink', '')})"
-            for f in files
-        )
+            return f"No files matching '{query}' in Google Drive."
+        return "\n".join(f"- {f['name']}: {f.get('webViewLink', '')}" for f in files)
     except Exception as error:
-        return f"Google Drive error: {error}"
+        return f"Drive error: {error}"
 
 
-def create_google_sheet(title: str) -> str:
-    """Create a new Google Sheets spreadsheet and open it in the browser.
-
-    Args:
-        title: Title of the new spreadsheet.
-    """
-    if not is_google_configured():
-        return "Google Sheets is not configured yet in .env."
-    try:
-        service = get_google_service("sheets", "v4")
-        sheet = service.spreadsheets().create(
-            body={"properties": {"title": title}},
-            fields="spreadsheetId,spreadsheetUrl",
-        ).execute()
-        url = sheet.get("spreadsheetUrl", "")
-        if url:
-            webbrowser.open(url)
-        return f"Created Google Sheet '{title}' (ID: {sheet['spreadsheetId']})."
-    except Exception as error:
-        return f"Google Sheets error: {error}"
-
-
-def read_google_sheet(spreadsheet_id: str, range_name: str = "A1:F20") -> str:
-    """Read rows and cells from a Google Sheet.
-
-    Args:
-        spreadsheet_id: The Google Sheet ID (can be found via search_google_drive).
-        range_name: Cell range in A1 notation (default 'A1:F20').
-    """
-    if not is_google_configured():
-        return "Google Sheets is not configured yet in .env."
-    try:
-        service = get_google_service("sheets", "v4")
-        res = service.spreadsheets().values().get(
-            spreadsheetId=spreadsheet_id, range=range_name
-        ).execute()
-        rows = res.get("values", [])
-        if not rows:
-            return "The selected range in the sheet is empty."
-        return "\n".join([" | ".join(row) for row in rows])
-    except Exception as error:
-        return f"Google Sheets error: {error}"
-
-
-def append_to_google_sheet(
-    spreadsheet_id: str,
-    row_values: list[str],
-    sheet_name: str = "Sheet1",
-) -> str:
-    """Append a new row of values to the bottom of a Google Sheet.
-
-    Args:
-        spreadsheet_id: The Google Sheet ID.
-        row_values: List of cell strings for the new row (e.g., ['2026-11-28', 'Coffee', '45']).
-        sheet_name: Tab name inside the spreadsheet (default 'Sheet1').
-    """
-    if not is_google_configured():
-        return "Google Sheets is not configured yet in .env."
-    try:
-        service = get_google_service("sheets", "v4")
-        service.spreadsheets().values().append(
-            spreadsheetId=spreadsheet_id,
-            range=f"{sheet_name}!A1",
-            valueInputOption="USER_ENTERED",
-            body={"values": [row_values]},
-        ).execute()
-        return f"Added row {row_values} to the Google Sheet."
-    except Exception as error:
-        return f"Google Sheets error: {error}"
-
-
-# =====================================================================
-# 4. GOOGLE CALENDAR TOOLS
-# =====================================================================
-
-def add_calendar_event(
-    title: str,
-    start_iso: str,
-    duration_minutes: int = 60,
-    description: str = "",
-) -> str:
-    """Add an event or reminder to Google Calendar.
-
-    Args:
-        title: Event title.
-        start_iso: Start datetime in ISO format 'YYYY-MM-DDTHH:MM:SS' (call get_current_datetime first if relative).
-        duration_minutes: Event duration in minutes (default 60).
-        description: Optional notes.
-    """
-    if not is_google_configured():
-        return "Google Calendar is not configured yet in .env."
-    try:
-        start_dt = datetime.fromisoformat(start_iso)
-        end_dt = start_dt + timedelta(minutes=duration_minutes)
-        service = get_google_service("calendar", "v3")
-        service.events().insert(
-            calendarId=config.GOOGLE_CALENDAR_ID,
-            body={
-                "summary": title,
-                "description": description,
-                "start": {"dateTime": start_dt.isoformat(), "timeZone": "Africa/Cairo"},
-                "end": {"dateTime": end_dt.isoformat(), "timeZone": "Africa/Cairo"},
-            },
-        ).execute()
-        return f"Scheduled '{title}' on {start_dt:%Y-%m-%d at %I:%M %p}."
-    except Exception as error:
-        return f"Google Calendar error: {error}"
-
-
-def list_calendar_events(limit: int = 5) -> str:
-    """List upcoming events from Google Calendar.
-
-    Args:
-        limit: Maximum number of events to list.
-    """
-    if not is_google_configured():
-        return "Google Calendar is not configured yet in .env."
-    try:
-        service = get_google_service("calendar", "v3")
-        now_iso = datetime.now(timezone.utc).isoformat()
-        res = service.events().list(
-            calendarId=config.GOOGLE_CALENDAR_ID,
-            timeMin=now_iso,
-            maxResults=limit,
-            singleEvents=True,
-            orderBy="startTime",
-        ).execute()
-        items = res.get("items", [])
-        if not items:
-            return "No upcoming events on your calendar."
-        return "\n".join(
-            f"- {i.get('summary', 'Untitled')} ({i['start'].get('dateTime', i['start'].get('date'))})"
-            for i in items
-        )
-    except Exception as error:
-        return f"Google Calendar error: {error}"
-
-
-DEFAULT_TOOLS = [
+# ---- Exported tool list (deduplicated by function name) ------------------
+_RAW_TOOLS = [
     remember_fact,
     forget_fact,
+    get_current_datetime,
     web_search,
     open_google_search,
-    get_current_datetime,
     open_youtube,
     play_youtube,
     open_spotify,
     play_spotify,
-    get_unread_emails,
-    send_email,
-    search_google_drive,
-    create_google_sheet,
-    read_google_sheet,
-    append_to_google_sheet,
-    add_calendar_event,
+    control_spotify,
     list_calendar_events,
+    create_calendar_event,
+    list_recent_emails,
+    search_drive_files,
 ]
+
+_seen_tool_names: set[str] = set()
+DEFAULT_TOOLS = []
+for _tool_fn in _RAW_TOOLS:
+    if callable(_tool_fn) and _tool_fn.__name__ not in _seen_tool_names:
+        _seen_tool_names.add(_tool_fn.__name__)
+        DEFAULT_TOOLS.append(_tool_fn)
