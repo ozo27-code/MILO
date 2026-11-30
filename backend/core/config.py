@@ -29,13 +29,18 @@ _port_raw = (
 HARDWARE_PORT = int(_port_raw) if _port_raw.isdigit() else 8765
 
 # ---- AI (Gemini) ---------------------------------------------------------
+# ---- AI (Gemini) ---------------------------------------------------------
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_BACKUP_API_KEY = (
+    os.getenv("GEMINI_BACKUP_API_KEY")
+    or os.getenv("GEMINI_TTS_BACKUP_API_KEY")
+    or ""
+).strip()
 GEMINI_MODEL = (
     os.getenv("AI_MODEL")
     or os.getenv("GEMINI_MODEL")
     or "gemini-2.5-flash"
 ).strip()
-
 AI_SYSTEM_PROMPT = (
     "You are MILO, the user's smart, upbeat, witty Egyptian best friend living on their desk. "
     "PERSONALITY & BALANCE: "
@@ -60,6 +65,9 @@ AI_SYSTEM_PROMPT = (
     "If the user asks you to forget something, call forget_fact. "
     "You can control YouTube and Spotify on the user's laptop, and manage Gmail, "
     "Google Sheets, Google Drive, and Google Calendar using your tools. "
+    "You can control YouTube and Spotify on the user's laptop, and create or edit Google Docs "
+    "(create_google_doc, append_to_google_doc), create Google Sheets (create_google_sheet), "
+    "and manage Gmail, Google Drive, and Google Calendar using your tools. "
     "When asked to schedule something with a relative date like 'tomorrow', call get_current_datetime first. "
     "Reply in the exact same language the user uses. "
     "You can freely use English words, numbers, and simple math equations (like 25 + 15 = 40), "

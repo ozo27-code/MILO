@@ -1,6 +1,7 @@
 """Built-in tools exposed to Gemini (Screen Vision, Spotify, YouTube, Web Search, Memory, Google Workspace)."""
 
 from datetime import datetime
+from pathlib import Path
 import re
 import urllib.parse
 import urllib.request
@@ -28,16 +29,16 @@ def remember_fact(fact: str) -> str:
     """
     clean = fact.strip()
     if not clean:
-        return "No fact provided."
+        return "ERROR: No fact provided."
     if _memory_store is None:
-        return "Memory store is not initialized."
+        return "ERROR: Memory store is not initialized."
 
     for method_name in ("add_fact", "remember", "save_fact", "add"):
         fn = getattr(_memory_store, method_name, None)
         if callable(fn):
             fn(clean)
-            return f"Saved to memory: {clean}"
-    return "Could not save fact: unsupported MemoryStore interface."
+            return f"SUCCESS: Saved to memory: {clean}"
+    return "ERROR: Could not save fact (unsupported MemoryStore interface)."
 
 
 def forget_fact(fact: str) -> str:
@@ -48,16 +49,20 @@ def forget_fact(fact: str) -> str:
     """
     clean = fact.strip()
     if not clean:
-        return "No fact provided."
+        return "ERROR: No fact provided."
     if _memory_store is None:
-        return "Memory store is not initialized."
+        return "ERROR: Memory store is not initialized."
 
     for method_name in ("remove_fact", "delete_fact", "forget", "remove"):
         fn = getattr(_memory_store, method_name, None)
         if callable(fn):
             removed = fn(clean)
-            return f"Removed from memory: {clean}" if removed is not False else f"No matching fact found for '{clean}'."
-    return "Could not remove fact: unsupported MemoryStore interface."
+            return (
+                f"SUCCESS: Removed from memory: {clean}"
+                if removed is not False
+                else f"ERROR: No matching fact found for '{clean}'."
+            )
+    return "ERROR: Could not remove fact (unsupported MemoryStore interface)."
 
 
 # ---- Date, Time & Web Search ---------------------------------------------
@@ -75,7 +80,7 @@ def web_search(query: str) -> str:
     """
     q = query.strip()
     if not q:
-        return "Empty search query."
+        return "ERROR: Empty search query."
 
     encoded = urllib.parse.quote(q)
     url = f"https://html.duckduckgo.com/html/?q={encoded}"
@@ -98,10 +103,10 @@ def web_search(query: str) -> str:
                 results.append(f"- {title}: {snippet}" if snippet else f"- {title}")
 
         if results:
-            return "Search results:\n" + "\n".join(results)
+            return "SUCCESS: Search results:\n" + "\n".join(results)
         return f"No clear web results found for '{q}'."
     except Exception as error:
-        return f"Web search failed: {error}"
+        return f"ERROR: Web search failed: {error}"
 
 
 def open_google_search(query: str) -> str:
@@ -113,17 +118,17 @@ def open_google_search(query: str) -> str:
     q = query.strip()
     if not q:
         webbrowser.open("https://www.google.com")
-        return "Opened Google."
+        return "SUCCESS: Opened Google."
     encoded = urllib.parse.quote(q)
     webbrowser.open(f"https://www.google.com/search?q={encoded}")
-    return f"Opened Google search for '{q}'."
+    return f"SUCCESS: Opened Google search for '{q}'."
 
 
 # ---- YouTube Control -----------------------------------------------------
 def open_youtube() -> str:
     """Open YouTube in the user's web browser."""
     webbrowser.open("https://www.youtube.com")
-    return "Opened YouTube."
+    return "SUCCESS: Opened YouTube."
 
 
 def play_youtube(query: str) -> str:
@@ -148,30 +153,229 @@ def play_youtube(query: str) -> str:
         if match:
             video_id = match.group(1)
             webbrowser.open(f"https://www.youtube.com/watch?v={video_id}&autoplay=1")
-            return f"Playing '{q}' on YouTube."
+            return f"SUCCESS: Playing '{q}' on YouTube."
     except Exception:
         pass
 
     webbrowser.open(f"https://www.youtube.com/results?search_query={encoded}")
-    return f"Opened YouTube search for '{q}'."
+    return f"SUCCESS: Opened YouTube search for '{q}'."
 
 
-# ---- Google Workspace (Calendar, Gmail, Drive, Sheets) -------------------
+# ---- Google Workspace (Docs, Sheets, Calendar, Gmail, Drive) -------------
 def _get_google_creds():
-    if not (config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET and config.GOOGLE_REFRESH_TOKEN):
-        return None
+    """Load and refresh Google OAuth credentials from token.json or .env."""
     try:
+        from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
 
-        return Credentials(
-            token=None,
-            refresh_token=config.GOOGLE_REFRESH_TOKEN,
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=config.GOOGLE_CLIENT_ID,
-            client_secret=config.GOOGLE_CLIENT_SECRET,
+        project_root = Path(__file__).resolve().parents[2]
+        for candidate in (
+            project_root / "token.json",
+            project_root / "backend" / "token.json",
+            Path("token.json"),
+        ):
+            if candidate.exists():
+                creds = Credentials.from_authorized_user_file(str(candidate))
+                if creds and creds.expired and creds.refresh_token:
+                    creds.refresh(Request())
+                if creds and creds.valid:
+                    return creds
+
+        if config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET and config.GOOGLE_REFRESH_TOKEN:
+            creds = Credentials(
+                token=None,
+                refresh_token=config.GOOGLE_REFRESH_TOKEN,
+                token_uri="https://oauth2.googleapis.com/token",
+                client_id=config.GOOGLE_CLIENT_ID,
+                client_secret=config.GOOGLE_CLIENT_SECRET,
+            )
+            creds.refresh(Request())
+            return creds
+    except Exception as error:
+        print(f"\n[GOOGLE AUTH ERROR] {error}")
+    return None
+
+
+def create_google_doc(title: str, content: str = "", open_in_browser: bool = True) -> str:
+    """Create a new Google Docs document with a title and body text, and open it in the browser.
+
+    Args:
+        title: The title of the new Google Doc.
+        content: Text content to write inside the Google Doc.
+        open_in_browser: Whether to open the newly created Google Doc in the browser.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "ERROR: Google Workspace credentials are missing or invalid (check GOOGLE_REFRESH_TOKEN in .env or token.json)."
+
+    doc_title = title.strip() or "Untitled Document"
+    body_text = content or ""
+    errors: list[str] = []
+
+    # 1. Try Google Docs API directly
+    try:
+        from googleapiclient.discovery import build
+
+        docs_service = build("docs", "v1", credentials=creds)
+        doc = docs_service.documents().create(body={"title": doc_title}).execute()
+        doc_id = doc.get("documentId")
+        if doc_id:
+            if body_text.strip():
+                docs_service.documents().batchUpdate(
+                    documentId=doc_id,
+                    body={
+                        "requests": [
+                            {
+                                "insertText": {
+                                    "location": {"index": 1},
+                                    "text": body_text,
+                                }
+                            }
+                        ]
+                    },
+                ).execute()
+            url = f"https://docs.google.com/document/d/{doc_id}/edit"
+            if open_in_browser:
+                webbrowser.open(url)
+            return f"SUCCESS: Created Google Doc '{doc_title}' at {url}"
+    except Exception as error:
+        errors.append(f"Docs API: {error}")
+
+    # 2. Fallback: Create & auto-convert via Google Drive API
+    try:
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaInMemoryUpload
+
+        drive_service = build("drive", "v3", credentials=creds)
+        file_metadata = {
+            "name": doc_title,
+            "mimeType": "application/vnd.google-apps.document",
+        }
+        if body_text.strip():
+            media = MediaInMemoryUpload(
+                body_text.encode("utf-8"),
+                mimetype="text/plain",
+                resumable=False,
+            )
+            created = (
+                drive_service.files()
+                .create(body=file_metadata, media_body=media, fields="id, webViewLink")
+                .execute()
+            )
+        else:
+            created = (
+                drive_service.files()
+                .create(body=file_metadata, fields="id, webViewLink")
+                .execute()
+            )
+
+        doc_id = created.get("id")
+        url = created.get("webViewLink") or f"https://docs.google.com/document/d/{doc_id}/edit"
+        if open_in_browser:
+            webbrowser.open(url)
+        return f"SUCCESS: Created Google Doc '{doc_title}' at {url}"
+    except Exception as error:
+        errors.append(f"Drive API: {error}")
+
+    return "ERROR: Could not create Google Doc -> " + " | ".join(errors)
+
+
+def append_to_google_doc(title_or_id: str, text_to_add: str) -> str:
+    """Append text to an existing Google Docs document found by its title or document ID.
+
+    Args:
+        title_or_id: The title of the Google Doc (or its Google Drive file ID).
+        text_to_add: The text to append to the end of the document.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "ERROR: Google Workspace credentials are missing or invalid."
+
+    target = title_or_id.strip()
+    if not target or not text_to_add.strip():
+        return "ERROR: Document title/ID and text are required."
+
+    try:
+        from googleapiclient.discovery import build
+
+        doc_id = target
+        if " " in target or len(target) < 25:
+            drive_service = build("drive", "v3", credentials=creds)
+            safe_q = target.replace("'", "\\'")
+            resp = (
+                drive_service.files()
+                .list(
+                    q=f"name contains '{safe_q}' and mimeType = 'application/vnd.google-apps.document' and trashed = false",
+                    pageSize=1,
+                    fields="files(id, name)",
+                )
+                .execute()
+            )
+            files = resp.get("files", [])
+            if not files:
+                return f"ERROR: Could not find a Google Doc matching '{target}'."
+            doc_id = files[0]["id"]
+
+        docs_service = build("docs", "v1", credentials=creds)
+        doc = docs_service.documents().get(documentId=doc_id).execute()
+        content_elems = doc.get("body", {}).get("content", [])
+        end_index = 1
+        if content_elems:
+            end_index = max(1, content_elems[-1].get("endIndex", 2) - 1)
+
+        docs_service.documents().batchUpdate(
+            documentId=doc_id,
+            body={
+                "requests": [
+                    {
+                        "insertText": {
+                            "location": {"index": end_index},
+                            "text": "\n" + text_to_add.strip(),
+                        }
+                    }
+                ]
+            },
+        ).execute()
+        url = f"https://docs.google.com/document/d/{doc_id}/edit"
+        return f"SUCCESS: Appended text to Google Doc ({url})."
+    except Exception as error:
+        return f"ERROR: Failed to update Google Doc: {error}"
+
+
+def create_google_sheet(title: str, open_in_browser: bool = True) -> str:
+    """Create a new Google Sheets spreadsheet and open it in the browser.
+
+    Args:
+        title: The title of the new Google Sheet.
+        open_in_browser: Whether to open the newly created Google Sheet in the browser.
+    """
+    creds = _get_google_creds()
+    if creds is None:
+        return "ERROR: Google Workspace credentials are missing or invalid."
+
+    sheet_title = title.strip() or "Untitled Spreadsheet"
+    try:
+        from googleapiclient.discovery import build
+
+        drive_service = build("drive", "v3", credentials=creds)
+        created = (
+            drive_service.files()
+            .create(
+                body={
+                    "name": sheet_title,
+                    "mimeType": "application/vnd.google-apps.spreadsheet",
+                },
+                fields="id, webViewLink",
+            )
+            .execute()
         )
-    except Exception:
-        return None
+        sheet_id = created.get("id")
+        url = created.get("webViewLink") or f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+        if open_in_browser:
+            webbrowser.open(url)
+        return f"SUCCESS: Created Google Sheet '{sheet_title}' at {url}"
+    except Exception as error:
+        return f"ERROR: Failed to create Google Sheet: {error}"
 
 
 def list_calendar_events(max_results: int = 5) -> str:
@@ -182,7 +386,7 @@ def list_calendar_events(max_results: int = 5) -> str:
     """
     creds = _get_google_creds()
     if creds is None:
-        return "Google Workspace is not configured in .env."
+        return "ERROR: Google Workspace is not configured in .env."
     try:
         from googleapiclient.discovery import build
 
@@ -208,7 +412,7 @@ def list_calendar_events(max_results: int = 5) -> str:
             lines.append(f"- {ev.get('summary', '(No title)')} at {start}")
         return "\n".join(lines)
     except Exception as error:
-        return f"Calendar error: {error}"
+        return f"ERROR: Calendar error: {error}"
 
 
 def create_calendar_event(summary: str, start_iso: str, end_iso: str, description: str = "") -> str:
@@ -222,7 +426,7 @@ def create_calendar_event(summary: str, start_iso: str, end_iso: str, descriptio
     """
     creds = _get_google_creds()
     if creds is None:
-        return "Google Workspace is not configured in .env."
+        return "ERROR: Google Workspace is not configured in .env."
     try:
         from googleapiclient.discovery import build
 
@@ -234,9 +438,9 @@ def create_calendar_event(summary: str, start_iso: str, end_iso: str, descriptio
             "end": {"dateTime": end_iso},
         }
         created = service.events().insert(calendarId=config.GOOGLE_CALENDAR_ID, body=body).execute()
-        return f"Created calendar event '{created.get('summary')}'."
+        return f"SUCCESS: Created calendar event '{created.get('summary')}'."
     except Exception as error:
-        return f"Failed to create event: {error}"
+        return f"ERROR: Failed to create event: {error}"
 
 
 def list_recent_emails(max_results: int = 5) -> str:
@@ -247,7 +451,7 @@ def list_recent_emails(max_results: int = 5) -> str:
     """
     creds = _get_google_creds()
     if creds is None:
-        return "Google Workspace is not configured in .env."
+        return "ERROR: Google Workspace is not configured in .env."
     try:
         from googleapiclient.discovery import build
 
@@ -268,7 +472,7 @@ def list_recent_emails(max_results: int = 5) -> str:
             out.append(f"- From: {headers.get('From', '?')} | Subject: {headers.get('Subject', '(No subject)')}")
         return "\n".join(out)
     except Exception as error:
-        return f"Gmail error: {error}"
+        return f"ERROR: Gmail error: {error}"
 
 
 def search_drive_files(query: str) -> str:
@@ -279,7 +483,7 @@ def search_drive_files(query: str) -> str:
     """
     creds = _get_google_creds()
     if creds is None:
-        return "Google Workspace is not configured in .env."
+        return "ERROR: Google Workspace is not configured in .env."
     try:
         from googleapiclient.discovery import build
 
@@ -295,7 +499,7 @@ def search_drive_files(query: str) -> str:
             return f"No files matching '{query}' in Google Drive."
         return "\n".join(f"- {f['name']}: {f.get('webViewLink', '')}" for f in files)
     except Exception as error:
-        return f"Drive error: {error}"
+        return f"ERROR: Drive error: {error}"
 
 
 # ---- Exported tool list (deduplicated by function name) ------------------
@@ -311,6 +515,9 @@ _RAW_TOOLS = [
     open_spotify,
     play_spotify,
     control_spotify,
+    create_google_doc,
+    append_to_google_doc,
+    create_google_sheet,
     list_calendar_events,
     create_calendar_event,
     list_recent_emails,

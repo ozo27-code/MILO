@@ -53,4 +53,5 @@ start_milo.bat
 milo_mac.txt
 watcher.log
 .spotify_cache
-
+token.json
+reauth_google.py

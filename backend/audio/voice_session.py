@@ -1,4 +1,4 @@
-"""Wake-word ('Hey MILO') and instant continuous conversation manager."""
+"""Wake-word ('Hey MILO') and continuous conversation manager with zero tail-cutoff."""
 
 import random
 import re
@@ -28,7 +28,22 @@ _END_CHAT_PHRASES = (
     "bye milo",
 )
 
-# Ultra-short wake replies so MILO opens the mic immediately without talking over you
+_EXTRA_WAKE_VARIANTS = (
+    "يا مايلو",
+    "يا ميلو",
+    "يامايلو",
+    "ياميلو",
+    "يا ماي لو",
+    "يا مايلوا",
+    "هاي مايلو",
+    "هاي ميلو",
+    "مايلو",
+    "ميلو",
+    "hey milo",
+    "hi milo",
+    "milo",
+)
+
 _WAKE_REPLIES = (
     "أيوة؟",
     "معاك.",
@@ -100,9 +115,10 @@ class VoiceSession:
             self.on_log(message)
 
     def _extract_after_wake_word(self, text: str) -> tuple[bool, str]:
-        """Check if text starts with or contains 'Hey MILO', returning (matched, remaining_command)."""
+        """Check if text starts with or contains 'Hey MILO' / 'يا مايلو', returning (matched, remaining_command)."""
         lowered = text.lower().strip()
-        for phrase in config.WAKE_PHRASES:
+        all_phrases = list(dict.fromkeys([*config.WAKE_PHRASES, *_EXTRA_WAKE_VARIANTS]))
+        for phrase in all_phrases:
             pattern = re.compile(rf"(?:^|\s){re.escape(phrase)}(?:[\s,،.!?؟]+|$)", re.IGNORECASE)
             match = pattern.search(lowered)
             if match:
@@ -118,18 +134,32 @@ class VoiceSession:
         )
 
     def _wait_until_done_speaking(self) -> bool:
-        """Wait while MILO speaks, then immediately release the mic with zero dead time."""
+        """Wait while MILO speaks + allow ESP32 ring buffer tail to finish playing cleanly."""
         speaker = getattr(self.app, "speaker", None)
         if speaker is None or not speaker.is_speaking:
             return False
+
         while speaker.is_speaking and not self._stop_event.is_set():
             self._set_state("speaking")
-            time.sleep(0.05)
-        # HardwareService already clears echo and waits for ESP32 buffer drain before ending playback
+            time.sleep(0.04)
+
         hardware = getattr(self.app, "hardware", None)
-        if hardware is None or not hardware.connected:
-            time.sleep(0.25)
+        if hardware is not None and hardware.connected:
+            time.sleep(0.45)
+        else:
+            time.sleep(0.20)
         return True
+
+    def _wait_for_tts_start(self, max_wait: float = 0.55) -> None:
+        """Give async TTS a moment to start speaking after on_utterance so we don't jump early."""
+        speaker = getattr(self.app, "speaker", None)
+        if speaker is None or not getattr(speaker, "enabled", True):
+            return
+        deadline = time.monotonic() + max_wait
+        while time.monotonic() < deadline and not self._stop_event.is_set():
+            if speaker.is_speaking:
+                return
+            time.sleep(0.03)
 
     def _loop(self) -> None:
         self._log("Mic active: say 'Hey MILO' or 'يا مايلو' to start talking.")
@@ -140,11 +170,14 @@ class VoiceSession:
                 time.sleep(0.2)
                 continue
 
-            self._wait_until_done_speaking()
+            just_spoke = self._wait_until_done_speaking()
 
             if self.in_conversation:
                 self._set_state("listening")
-                silence_timeout = max(10.0, float(config.CHAT_SILENCE_TIMEOUT))
+                if just_spoke:
+                    time.sleep(0.18)
+
+                silence_timeout = max(12.0, float(config.CHAT_SILENCE_TIMEOUT))
                 deadline = time.monotonic() + silence_timeout
                 spoken: Optional[str] = None
 
@@ -158,13 +191,13 @@ class VoiceSession:
                         break
 
                     try:
-                        # Do NOT drain live speech that arrived right after MILO finished talking
                         spoken = self.listener.listen_once(
                             timeout=remaining,
                             stop_check=lambda: self._stop_event.is_set() or not self.enabled,
                             wake_mode=False,
-                            drain_stale=False,
+                            drain_stale=just_spoke,
                         )
+                        just_spoke = False
                     except MicError as error:
                         self._log(str(error))
                         self.enabled = False
@@ -195,7 +228,7 @@ class VoiceSession:
                     self._log(f"Heard '{spoken}' -> chat closed. Waiting for wake word ('يا مايلو')...")
                     if speaker and speaker.enabled:
                         speaker.speak_async(random.choice(_GOODBYE_REPLIES))
-                        time.sleep(0.15)
+                        self._wait_for_tts_start(0.45)
                         self._wait_until_done_speaking()
                     continue
 
@@ -203,7 +236,7 @@ class VoiceSession:
                 if clean_command and self.on_utterance:
                     self._set_state("thinking")
                     self.on_utterance(clean_command)
-                    time.sleep(0.10)
+                    self._wait_for_tts_start(0.55)
             else:
                 self._set_state("idle")
                 hardware = getattr(self.app, "hardware", None)
@@ -217,7 +250,7 @@ class VoiceSession:
                         timeout=8.0,
                         stop_check=lambda: self._stop_event.is_set() or not self.enabled,
                         wake_mode=True,
-                        drain_stale=need_drain,
+                        drain_stale=need_drain or just_spoke,
                     )
                     need_drain = False
                 except MicError as error:
@@ -235,12 +268,14 @@ class VoiceSession:
                         self._log(f"Wake word detected! Command: {command}")
                         self._set_state("thinking")
                         self.on_utterance(command)
-                        time.sleep(0.10)
+                        self._wait_for_tts_start(0.55)
                     else:
                         self._log("Wake word detected! Listening...")
                         speaker = getattr(self.app, "speaker", None)
                         if speaker and speaker.enabled:
                             speaker.speak_async(random.choice(_WAKE_REPLIES))
-                            time.sleep(0.15)
+                            self._wait_for_tts_start(0.45)
                             self._wait_until_done_speaking()
                         self._set_state("listening")
+                else:
+                    self._log(f"Ignored (no wake word): {heard}")
