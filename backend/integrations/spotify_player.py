@@ -7,23 +7,10 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
-import webbrowser
 from typing import Optional
 
 from ..core import activity, config
-
-
-def _press_enter_or_play() -> None:
-    """Trigger playback on Windows after Spotify Desktop loads a track URI."""
-    try:
-        user32 = ctypes.windll.user32
-        VK_RETURN = 0x0D
-        KEYEVENTF_KEYUP = 0x0002
-        user32.keybd_event(VK_RETURN, 0, 0, 0)
-        time.sleep(0.05)
-        user32.keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, 0)
-    except Exception:
-        pass
+from .browser_launcher import open_url
 
 
 def _find_spotify_track_id_web(query: str) -> Optional[str]:
@@ -78,12 +65,16 @@ class SpotifyController:
 
     def open_app(self) -> str:
         """Open Spotify Desktop app (or web player if desktop app isn't installed)."""
-        try:
-            os.startfile("spotify:")
-            return "Opened Spotify desktop app."
-        except OSError:
-            webbrowser.open("https://open.spotify.com")
+        if os.name == "nt":
+            try:
+                # The Spotify protocol handler launches the desktop app even when closed.
+                os.startfile("spotify:")
+                return "Opened Spotify desktop app."
+            except OSError:
+                pass
+        if open_url("https://open.spotify.com"):
             return "Opened Spotify in the browser."
+        return "ERROR: Could not open Spotify or start the web browser."
 
     def _ensure_active_device(self, sp) -> Optional[str]:
         """Find an active Spotify device, launching Spotify Desktop if none is running."""
@@ -96,8 +87,9 @@ class SpotifyController:
 
         # No active device -> launch Spotify Desktop and wait for it to register
         self.open_app()
-        for _ in range(6):
-            time.sleep(0.8)
+        deadline = time.monotonic() + 12.0
+        while time.monotonic() < deadline:
+            time.sleep(0.75)
             devices = sp.devices().get("devices", [])
             if devices:
                 return devices[0]["id"]
@@ -137,22 +129,23 @@ class SpotifyController:
                 # Fall through to desktop URI launcher (works even on Spotify Free)
                 pass
 
-        # 2. Fallback: Direct Windows Desktop URI launch (works without API keys or Premium)
+        # 2. Fallback: Spotify URI (works without API keys or Premium)
         track_id = _find_spotify_track_id_web(query)
-        try:
-            if track_id:
-                os.startfile(f"spotify:track:{track_id}")
-                time.sleep(2.8)
-                _press_enter_or_play()
-                return f"Opened and started playing '{query}' on Spotify."
-            else:
-                encoded = urllib.parse.quote(query)
-                os.startfile(f"spotify:search:{encoded}")
+        encoded = urllib.parse.quote(query)
+        spotify_uri = f"spotify:track:{track_id}" if track_id else f"spotify:search:{encoded}"
+        if os.name == "nt":
+            try:
+                # A registered Spotify URI launches the desktop app from a closed state.
+                os.startfile(spotify_uri)
+                if track_id:
+                    return f"Opened the requested track in Spotify: '{query}'."
                 return f"Opened Spotify search for '{query}'."
-        except OSError:
-            encoded = urllib.parse.quote(query)
-            webbrowser.open(f"https://open.spotify.com/search/{encoded}")
+            except OSError:
+                pass
+
+        if open_url(f"https://open.spotify.com/search/{encoded}"):
             return f"Opened Spotify web search for '{query}'."
+        return "ERROR: Could not open Spotify or start the web browser."
 
     def control(self, action: str) -> str:
         """Control playback: pause, resume, next, previous."""
@@ -185,11 +178,13 @@ class SpotifyController:
             "pause": VK_MEDIA_PLAY_PAUSE,
             "stop": VK_MEDIA_PLAY_PAUSE,
             "resume": VK_MEDIA_PLAY_PAUSE,
+            "continue": VK_MEDIA_PLAY_PAUSE,
             "play": VK_MEDIA_PLAY_PAUSE,
             "next": VK_MEDIA_NEXT_TRACK,
             "skip": VK_MEDIA_NEXT_TRACK,
             "previous": VK_MEDIA_PREV_TRACK,
             "prev": VK_MEDIA_PREV_TRACK,
+            "back": VK_MEDIA_PREV_TRACK,
         }
         vk = key_map.get(act)
         if vk:

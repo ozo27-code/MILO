@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 import urllib.parse
 import urllib.request
-import webbrowser
 
 from ..core import activity, config
+from .browser_launcher import open_url
 from .screen_vision import analyze_screen
 from .spotify_player import control_spotify, open_spotify, play_spotify
 
@@ -117,18 +117,21 @@ def open_google_search(query: str) -> str:
     """
     q = query.strip()
     if not q:
-        webbrowser.open("https://www.google.com")
-        return "SUCCESS: Opened Google."
+        if open_url("https://www.google.com"):
+            return "SUCCESS: Opened Google."
+        return "ERROR: Could not start the web browser."
     encoded = urllib.parse.quote(q)
-    webbrowser.open(f"https://www.google.com/search?q={encoded}")
-    return f"SUCCESS: Opened Google search for '{q}'."
+    if open_url(f"https://www.google.com/search?q={encoded}"):
+        return f"SUCCESS: Opened Google search for '{q}'."
+    return "ERROR: Could not start the web browser."
 
 
 # ---- YouTube Control -----------------------------------------------------
 def open_youtube() -> str:
     """Open YouTube in the user's web browser."""
-    webbrowser.open("https://www.youtube.com")
-    return "SUCCESS: Opened YouTube."
+    if open_url("https://www.youtube.com"):
+        return "SUCCESS: Opened YouTube."
+    return "ERROR: Could not start the web browser."
 
 
 def play_youtube(query: str) -> str:
@@ -152,15 +155,17 @@ def play_youtube(query: str) -> str:
         match = re.search(r'"videoId":"([a-zA-Z0-9_-]{11})"', html)
         if match:
             video_id = match.group(1)
-            webbrowser.open(f"https://www.youtube.com/watch?v={video_id}&autoplay=1")
+            if not open_url(f"https://www.youtube.com/watch?v={video_id}&autoplay=1"):
+                return "ERROR: Could not start the web browser."
             set_yt = getattr(activity, "set_youtube", activity.set_music)
             set_yt(True)
             return f"SUCCESS: Playing '{q}' on YouTube."
     except Exception:
         pass
 
-    webbrowser.open(f"https://www.youtube.com/results?search_query={encoded}")
-    return f"SUCCESS: Opened YouTube search for '{q}'."
+    if open_url(f"https://www.youtube.com/results?search_query={encoded}"):
+        return f"SUCCESS: Opened YouTube search for '{q}'."
+    return "ERROR: Could not start the web browser."
 
 
 # ---- Google Workspace (Docs, Sheets, Calendar, Gmail, Drive) -------------
@@ -238,7 +243,8 @@ def create_google_doc(title: str, content: str = "", open_in_browser: bool = Tru
                 ).execute()
             url = f"https://docs.google.com/document/d/{doc_id}/edit"
             if open_in_browser:
-                webbrowser.open(url)
+                if not open_url(url):
+                    return f"SUCCESS: Created Google Doc '{doc_title}' at {url}, but could not start the browser."
             return f"SUCCESS: Created Google Doc '{doc_title}' at {url}"
     except Exception as error:
         errors.append(f"Docs API: {error}")
@@ -274,7 +280,8 @@ def create_google_doc(title: str, content: str = "", open_in_browser: bool = Tru
         doc_id = created.get("id")
         url = created.get("webViewLink") or f"https://docs.google.com/document/d/{doc_id}/edit"
         if open_in_browser:
-            webbrowser.open(url)
+            if not open_url(url):
+                return f"SUCCESS: Created Google Doc '{doc_title}' at {url}, but could not start the browser."
         return f"SUCCESS: Created Google Doc '{doc_title}' at {url}"
     except Exception as error:
         errors.append(f"Drive API: {error}")
@@ -374,7 +381,8 @@ def create_google_sheet(title: str, open_in_browser: bool = True) -> str:
         sheet_id = created.get("id")
         url = created.get("webViewLink") or f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
         if open_in_browser:
-            webbrowser.open(url)
+            if not open_url(url):
+                return f"SUCCESS: Created Google Sheet '{sheet_title}' at {url}, but could not start the browser."
         return f"SUCCESS: Created Google Sheet '{sheet_title}' at {url}"
     except Exception as error:
         return f"ERROR: Failed to create Google Sheet: {error}"
