@@ -229,7 +229,12 @@ class GeminiChat:
             "and returned a result starting with 'SUCCESS:'.\n"
             "- If a tool returns 'ERROR:', tell the user honestly that it failed and briefly state the exact reason."
         )
-        full_prompt = base_prompt + strict_tool_rule
+        speech_rule = (
+            "\n\nVOICE & PRONUNCIATION RULE:\n"
+            "- Speak naturally in Egyptian Arabic mixed with normal English words and tech/gaming terms as appropriate. "
+            "- Avoid markdown symbols, asterisks, bullet points, or raw URLs because your replies are read aloud."
+        )
+        full_prompt = base_prompt + strict_tool_rule + speech_rule
 
         mem = self.memory if self.memory is not None else getattr(tools_module, "_memory_store", None)
         if mem is not None:
@@ -350,4 +355,6 @@ class GeminiChat:
 
 
 GeminiClient = GeminiChat
+
+
 

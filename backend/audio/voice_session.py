@@ -1,4 +1,4 @@
-"""Wake-word ('Hey MILO') and continuous conversation manager with true silence tracking."""
+﻿"""Wake-word ('Hey MILO') and continuous conversation manager with true silence tracking."""
 
 import random
 import re
@@ -145,7 +145,7 @@ class VoiceSession:
 
         hardware = getattr(self.app, "hardware", None)
         if hardware is not None and hardware.connected:
-            time.sleep(0.42)
+            time.sleep(1.15)
         else:
             time.sleep(0.20)
         return True
@@ -295,3 +295,4 @@ class VoiceSession:
                         self._set_state("listening")
                 else:
                     self._log(f"Ignored (no wake word): {heard}")
+

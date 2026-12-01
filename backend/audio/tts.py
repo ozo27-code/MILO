@@ -1,4 +1,4 @@
-"""Text-to-speech: Gemini Native Audio (Primary -> Backup) -> ElevenLabs -> EdgeTTS."""
+﻿"""Text-to-speech: Gemini Native Audio (Primary -> Backup) -> ElevenLabs -> EdgeTTS."""
 
 import asyncio
 import base64
@@ -21,10 +21,94 @@ class SpeechError(Exception):
 _ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
 _UNSAFE_CHARS = re.compile(r"[*_#`~>|&<$^\\]+")
 
+# تحويل الأرقام لـ نطق عربي واضح لما تكون الجملة عربية عشان متتنطقش هيروغليفي
+_ONES = ["صفر", "واحد", "اتنين", "تلاتة", "أربعة", "خمسة", "ستة", "سبعة", "تمانية", "تسعة"]
+_TEENS = ["عشرة", "حداشر", "اتناشر", "تلتاشر", "أربعتاشر", "خمستاشر", "ستاشر", "سبعتاشر", "تمنتاشر", "تسعتاشر"]
+_TENS = ["", "", "عشرين", "تلاتين", "أربعين", "خمسين", "ستين", "سبعين", "تمانين", "تسعين"]
+_HUNDREDS = ["", "مية", "ميتين", "تلتمية", "ربعمية", "خمسمية", "ستمية", "سبعمية", "تمنمية", "تسعمية"]
+
+
+def _int_to_egyptian_ar(n: int) -> str:
+    if n < 0:
+        return "سالب " + _int_to_egyptian_ar(-n)
+    if n < 10:
+        return _ONES[n]
+    if n < 20:
+        return _TEENS[n - 10]
+    if n < 100:
+        t, o = divmod(n, 10)
+        return f"{_ONES[o]} و{_TENS[t]}" if o else _TENS[t]
+    if n < 1000:
+        h, rem = divmod(n, 100)
+        if rem == 0:
+            return _HUNDREDS[h]
+        return f"{_HUNDREDS[h]} و{_int_to_egyptian_ar(rem)}"
+    if n < 10000:
+        th, rem = divmod(n, 1000)
+        if th == 1:
+            th_str = "ألف"
+        elif th == 2:
+            th_str = "ألفين"
+        elif 3 <= th <= 10:
+            th_str = f"{_ONES[th]} آلاف"
+        else:
+            th_str = f"{_int_to_egyptian_ar(th)} ألف"
+        return f"{th_str} و{_int_to_egyptian_ar(rem)}" if rem else th_str
+    return str(n)
+
+
+def _normalize_mixed_arabic_text(text: str) -> str:
+    """Make numbers, percentages, and decimals read cleanly inside Arabic sentences."""
+    if not _ARABIC.search(text):
+        return text
+
+    # تحويل الأرقام الهندية (٠١٢٣) لأرقام عادية الأول
+    hindi_to_en = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+    text = text.translate(hindi_to_en)
+
+    # النسب المئوية: 50% -> خمسين في المية
+    text = re.sub(
+        r"\b(\d{1,4})\s*%",
+        lambda m: f"{_int_to_egyptian_ar(int(m.group(1)))} في المية",
+        text,
+    )
+
+    # الأرقام العشرية: 3.5 -> تلاتة ونص / 4.2 -> أربعة فاصلة اتنين
+    def _dec_repl(m: re.Match) -> str:
+        whole = int(m.group(1))
+        frac = m.group(2)
+        if frac == "5":
+            return f"{_int_to_egyptian_ar(whole)} ونص"
+        return f"{_int_to_egyptian_ar(whole)} فاصلة {_int_to_egyptian_ar(int(frac))}"
+
+    text = re.sub(r"\b(\d{1,4})\.(\d{1,2})\b", _dec_repl, text)
+
+    # فصل الـ "الـ" العربية عن الكلمة الإنجليزي (زي: الـSpotify أو الSpotify -> ال Spotify)
+    text = re.sub(r"\bالـ?([A-Za-z]{2,})", r"ال \1", text)
+
+    # إحاطة الكلمات الإنجليزي وسط العربي بـ "..." عشان محرك الصوت يبدّل النطق للإنجليزي في الكلمة دي بس
+    text = re.sub(
+        r"(?<=[\u0600-\u06FF\s])([A-Za-z][A-Za-z0-9\-\+']*(?:\s+[A-Za-z][A-Za-z0-9\-\+']*){0,3})(?=[\u0600-\u06FF\s،.!?؟]|$)",
+        lambda m: f' "{m.group(1).strip()}" ',
+        text,
+    )
+    text = re.sub(r"\s+", " ", text).strip()
+
+    # الأرقام الصحيحة من 0 لـ 9999 وسط الكلام العربي
+    text = re.sub(
+        r"\b(\d{1,4})\b",
+        lambda m: _int_to_egyptian_ar(int(m.group(1))),
+        text,
+    )
+    return text
+
 
 def _clean_for_speech(text: str) -> str:
-    cleaned = _UNSAFE_CHARS.sub(" ", text)
-    return re.sub(r"\s+", " ", cleaned).strip()
+    # شيل تاجات المشاعر زي [HAPPY] أو [SARCASTIC] لو اتسربت للنطق
+    cleaned = re.sub(r"\[[A-Z_]+\]", " ", text)
+    cleaned = _UNSAFE_CHARS.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return _normalize_mixed_arabic_text(cleaned)
 
 
 def _pcm_to_wav(pcm_data: bytes, sample_rate: int = 24000) -> bytes:
@@ -95,9 +179,11 @@ class GeminiTTS:
     HOST = "generativelanguage.googleapis.com"
     TTS_MODEL = "gemini-2.5-flash-preview-tts"
     VOICE_LOCK_INSTRUCTION = (
-        "You are MILO, an adult male speaker. Read the user's text aloud verbatim from the very "
-        "first word to the last word in a steady, warm, natural male voice. "
-        "Never switch to a female voice, never change pitch mid-sentence, and never reply to the text."
+        "You are MILO, an adult Egyptian male speaker. Read the text aloud verbatim in a steady, "
+        "natural, warm Egyptian Arabic male voice. When English brand names or technical terms appear "
+        "inside an Arabic sentence, pronounce them smoothly and clearly without distorting the Arabic "
+        "flow or switching to a robotic accent. Never switch to a female voice, never change pitch "
+        "mid-sentence, and never reply to the text."
     )
 
     def __init__(
@@ -118,7 +204,6 @@ class GeminiTTS:
             k.strip() for k in os.getenv("GEMINI_TTS_KEYS", "").split(",") if k.strip()
         ]
 
-        # Strict priority: Primary key first, then Backup key, then any extra keys
         self.api_keys: list[str] = []
         for key in (primary, backup, *env_multi):
             if key and key not in self.api_keys:
@@ -225,7 +310,6 @@ class GeminiTTS:
         eleven_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
         has_eleven = bool(eleven_key and now >= self._eleven_cooldown_until)
 
-        # 1. Always try Gemini Native Audio keys first (Primary -> Backup)
         active_keys = [k for k in self.api_keys if now >= self._cooldowns.get(k, 0.0)]
         last_error: Optional[Exception] = None
 
@@ -236,7 +320,7 @@ class GeminiTTS:
                 if not audio:
                     statement = cleaned.replace("؟", ".").replace("?", ".").strip()
                     prefix = (
-                        "اقرأ النص التالي بصوت رجولي ثابت:"
+                        "اقرأ النص التالي بصوت شاب مصري طبيعي وثابت:"
                         if _ARABIC.search(statement)
                         else "Read aloud in a steady male voice:"
                     )
@@ -256,7 +340,6 @@ class GeminiTTS:
                 else:
                     print(f"\n[VOICE] Gemini {key_label} key failed -> switching to {next_target}...")
 
-        # 2. Only if ALL Gemini keys failed or hit quota, fall back to ElevenLabs
         if has_eleven:
             try:
                 return _elevenlabs_synth(cleaned, eleven_key)
@@ -264,7 +347,6 @@ class GeminiTTS:
                 self._eleven_cooldown_until = now + 600.0
                 print(f"\n[VOICE] ElevenLabs failed/quota -> falling back to EdgeTTS ({str(err)[:60]})")
 
-        # 3. Unlimited free EdgeTTS backup
         if self.fallback is not None:
             return self.fallback.synthesize(cleaned)
         raise SpeechError(f"TTS error: {last_error}")
@@ -272,7 +354,7 @@ class GeminiTTS:
 
 def _elevenlabs_synth(text: str, api_key: str) -> bytes:
     """Backup realistic male voice via ElevenLabs (used only when Gemini keys are exhausted)."""
-    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB").strip()  # Adam (Male)
+    voice_id = os.getenv("ELEVENLABS_VOICE_ID", "pNInz6obpgDQGcFmaJgB").strip()
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     payload = json.dumps({
         "text": text,
@@ -291,3 +373,4 @@ def _elevenlabs_synth(text: str, api_key: str) -> bytes:
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.read()
+

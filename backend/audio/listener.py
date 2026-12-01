@@ -1,4 +1,4 @@
-"""Single-pass bandpass-filtered microphone listener with uniform gain and 1.15s end-of-speech."""
+﻿"""Single-pass bandpass-filtered microphone listener with uniform gain and 1.15s end-of-speech."""
 
 from collections import deque
 import time
@@ -89,7 +89,7 @@ class MicListener:
         p98 = float(np.percentile(np.abs(samples), 98.0))
         gain = 1.0
         if p98 >= 30.0:
-            gain = min(config.MIC_MAX_GAIN, max(1.0, 17500.0 / p98))
+            gain = min(config.MIC_MAX_GAIN, max(1.0, 22000.0 / p98))
         if gain > 1.02:
             samples = samples * gain
         samples = np.clip(samples, -32000.0, 32000.0)
@@ -106,8 +106,8 @@ class MicListener:
         on_speech_start: Optional[Callable[[], None]] = None,
     ) -> Optional[str]:
         block_bytes = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000) * 2
-        pause_s = 0.65 if wake_mode else max(1.10, self.pause_seconds)
-        max_utt_s = 4.5 if wake_mode else 15.0
+        pause_s = 0.95 if wake_mode else max(1.15, self.pause_seconds)
+        max_utt_s = 8.5 if wake_mode else 60.0
 
         max_pause_blocks = max(1, int(pause_s * 1000 / self.BLOCK_MS))
         max_utterance_blocks = int(max_utt_s * 1000 / self.BLOCK_MS)
@@ -125,7 +125,7 @@ class MicListener:
         silent_blocks = 0
         start_time = time.monotonic()
 
-        start_mult = 2.10 if wake_mode else 1.95
+        start_mult = 1.95 if wake_mode else 1.80
         stop_mult = 1.38
         dbg_blocks = 0
         speech_ref = 0.0  # running loudness of YOUR voice in this sentence
@@ -207,7 +207,7 @@ class MicListener:
                     # loud you were. Without the second part, any background noise that got
                     # louder than the calibrated floor (TV, music, fan) kept the recording
                     # open for the full 15 seconds and Google could not understand it.
-                    gate = max(stop_threshold, 0.30 * speech_ref)
+                    gate = max(stop_threshold, 0.24 * speech_ref)
 
                     if energy > gate:
                         resume_blocks += 1
@@ -268,8 +268,8 @@ class MicListener:
         except ImportError as error:
             raise MicError("Missing sounddevice package. Run: pip install sounddevice") from error
 
-        pause_s = 0.65 if wake_mode else max(1.10, self.pause_seconds)
-        max_utt_s = 4.5 if wake_mode else 15.0
+        pause_s = 0.95 if wake_mode else max(1.15, self.pause_seconds)
+        max_utt_s = 8.5 if wake_mode else 60.0
 
         block_samples = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000)
         max_pause_blocks = max(1, int(pause_s * 1000 / self.BLOCK_MS))
@@ -346,6 +346,51 @@ class MicListener:
         except Exception:
             pass
 
+    def _transcribe_long_pcm(self, np, sr, pcm_data: bytes) -> Optional[str]:
+        """Split long speech (>7.5s) at natural quiet pauses so Google STT never drops early words."""
+        bytes_per_sec = self.SAMPLE_RATE * 2
+        max_chunk_bytes = int(7.5 * bytes_per_sec)
+        min_chunk_bytes = int(3.5 * bytes_per_sec)
+
+        if len(pcm_data) <= max_chunk_bytes:
+            audio_data = sr.AudioData(pcm_data, sample_rate=self.SAMPLE_RATE, sample_width=2)
+            return self._transcribe(sr, audio_data)
+
+        samples = np.frombuffer(pcm_data, dtype=np.int16)
+        win = int(0.15 * self.SAMPLE_RATE)  # 150ms window to find breath pause
+        chunks: list[bytes] = []
+        pos = 0
+        total = len(samples)
+
+        while pos < total:
+            end = min(total, pos + int(7.5 * self.SAMPLE_RATE))
+            if end < total:
+                search_start = pos + int(3.5 * self.SAMPLE_RATE)
+                best_split = end
+                lowest_rms = float("inf")
+                for idx in range(search_start, end - win, win // 2):
+                    seg = samples[idx : idx + win].astype(np.float32)
+                    rms = float(np.sqrt(np.mean(seg * seg)))
+                    if rms < lowest_rms:
+                        lowest_rms = rms
+                        best_split = idx + (win // 2)
+                end = best_split
+
+            chunk_bytes = samples[pos:end].tobytes()
+            if len(chunk_bytes) >= int(0.4 * bytes_per_sec):
+                chunks.append(chunk_bytes)
+            pos = end
+
+        parts: list[str] = []
+        for ch in chunks:
+            audio_data = sr.AudioData(ch, sample_rate=self.SAMPLE_RATE, sample_width=2)
+            part_text = self._transcribe(sr, audio_data)
+            if part_text:
+                parts.append(part_text)
+
+        merged = " ".join(parts).strip()
+        return merged if merged else None
+
     def _transcribe(self, sr, audio_data) -> Optional[str]:
         recognizer = sr.Recognizer()
         recognizer.operation_timeout = 8.0
@@ -370,3 +415,6 @@ class MicListener:
                           f"{str(error)[:120]}", flush=True)
                     return None
         return None
+
+
+
