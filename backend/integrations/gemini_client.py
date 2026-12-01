@@ -1,5 +1,6 @@
-"""Gemini AI chat client with streaming tool execution, strict tool honesty, and backup key failover."""
+﻿"""Gemini AI chat client with streaming tool execution, strict tool honesty, and backup key failover."""
 
+from datetime import datetime
 from typing import Iterator, Optional
 
 from ..core import config
@@ -79,23 +80,40 @@ def _sanitize_history(types, history: list) -> list:
                 else:
                     valid_parts.append(p)
             if valid_parts:
-                cleaned.append(types.Content(role=role or "user", parts=valid_parts))
+                cleaned.append(types.Content(role="user", parts=valid_parts))
             pending_call_names.clear()
             continue
 
         if has_calls:
+            # Keep only function_call parts (and any thought_signature attached to them)
+            call_parts = [p for p in parts if _part_has_function_call(p)]
             call_names = {
                 getattr(getattr(p, "function_call", None), "name", None)
-                for p in parts
-                if _part_has_function_call(p)
+                for p in call_parts
             }
             call_names.discard(None)
-            cleaned.append(types.Content(role=role or "model", parts=parts))
-            pending_call_names = call_names
+            if call_parts:
+                cleaned.append(types.Content(role="model", parts=call_parts))
+                pending_call_names = call_names
             continue
 
-        pending_call_names.clear()
-        cleaned.append(types.Content(role=role or "user", parts=parts))
+        # Standard text turn: strip empty or thought-only parts
+        text_parts = [
+            p for p in parts
+            if not getattr(p, "thought", False) and getattr(p, "text", None)
+        ]
+        if text_parts:
+            pending_call_names.clear()
+            # Merge consecutive turns of the same role to prevent role alternation errors
+            if cleaned and getattr(cleaned[-1], "role", None) == role:
+                prev_parts = list(getattr(cleaned[-1], "parts", None) or [])
+                cleaned[-1] = types.Content(role=role, parts=[*prev_parts, *text_parts])
+            else:
+                cleaned.append(types.Content(role=role or "user", parts=text_parts))
+
+    # If the last turn in history is an unanswered function_call, drop it!
+    while cleaned and any(_part_has_function_call(p) for p in (getattr(cleaned[-1], "parts", None) or [])):
+        cleaned.pop()
 
     return cleaned
 
@@ -200,6 +218,9 @@ class GeminiChat:
 
     def _build_system_instruction(self) -> str:
         base_prompt = self.system_prompt or config.AI_SYSTEM_PROMPT
+        now_str = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+        time_rule = f"\n\nCURRENT REAL-WORLD DATE & TIME: {now_str}.\n- Always treat this date as today (do NOT assume it is 2025). Use web search when asked about recent or upcoming releases."
+        base_prompt = base_prompt + time_rule
         strict_tool_rule = (
             "\n\nSTRICT TOOL EXECUTION RULE:\n"
             "- When the user asks to create/edit a Google Doc or Sheet, check the screen, search the web, "
@@ -273,7 +294,7 @@ class GeminiChat:
                 client = self._get_client(genai, key)
 
                 for _round in range(self.MAX_TOOL_ROUNDS):
-                    round_parts: list = []
+                    round_call_parts: list = []
                     round_calls: list = []
 
                     stream = client.models.generate_content_stream(
@@ -285,7 +306,6 @@ class GeminiChat:
                         parts = _extract_parts_from_response(chunk)
                         if not parts:
                             continue
-                        round_parts.extend(parts)
 
                         piece = _extract_text_from_parts(parts)
                         if piece:
@@ -293,12 +313,13 @@ class GeminiChat:
                             collected_parts.append(piece)
                             yield piece
 
-                        calls = _extract_function_calls(parts)
-                        if calls:
-                            round_calls.extend(calls)
+                        for p in parts:
+                            if _part_has_function_call(p):
+                                round_call_parts.append(p)
+                                round_calls.append(p.function_call)
 
                     if round_calls:
-                        candidate_history.append(types.Content(role="model", parts=round_parts))
+                        candidate_history.append(types.Content(role="model", parts=round_call_parts))
                         fn_response_turn = self._execute_function_calls(types, round_calls)
                         candidate_history.append(fn_response_turn)
                         continue
@@ -329,3 +350,4 @@ class GeminiChat:
 
 
 GeminiClient = GeminiChat
+
