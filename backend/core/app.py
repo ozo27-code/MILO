@@ -1,12 +1,17 @@
-"""The MILO application: startup, voice/text command loop, and shutdown."""
+"""The MILO application: startup, voice/text command loop, and clean shutdown."""
 
+import atexit
+import os
 import queue
+import signal
 import threading
+import time
 from typing import Optional
 
-from . import config
+from . import activity, config
 from .command_handler import CommandHandler, extract_emotion
 from .display import prepare_for_terminal
+from .media_monitor import MediaMonitor
 from .memory import MemoryStore
 from ..audio.listener import MicListener
 from ..audio.player import WindowsMp3Player
@@ -21,6 +26,12 @@ _BUILTIN_PREFIXES = (
     "exit", "quit", "help", "time", "status", "memory", "hello",
     "esp32", "reset", "wake", "say", "speak", "voice", "mic",
 )
+
+_DISMISS_PHRASES = {
+    "اقفل", "اقفل يا مايلو", "خلاص", "خلاص شكرا", "خلاص شكراً",
+    "اسكت", "بس خلاص", "close", "stop", "nevermind", "never mind",
+    "dismiss", "sleep", "نام",
+}
 
 
 class _HybridAudioPlayer:
@@ -43,6 +54,8 @@ class MILO:
         self.version = config.APP_VERSION
         self.running = False
         self._turn_lock = threading.Lock()
+        self._stop_lock = threading.Lock()
+        self._stopped = False
 
         self.memory = MemoryStore()
         set_memory_store(self.memory)
@@ -51,6 +64,7 @@ class MILO:
         if config.HARDWARE_ENABLED:
             self.hardware = HardwareService(
                 config.HARDWARE_HOST, config.HARDWARE_PORT, notify=self._notify)
+        activity.set_listener(self._send_activity)
 
         self.ai = GeminiChat(
             config.GEMINI_API_KEY,
@@ -86,7 +100,22 @@ class MILO:
             on_log=self._notify_mic,
         )
 
+        self.media_monitor = MediaMonitor(on_media_started=self._on_media_started)
         self.commands = CommandHandler(self)
+        self._register_shutdown_hooks()
+
+    def _register_shutdown_hooks(self) -> None:
+        atexit.register(self._cleanup_only)
+        for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    signal.signal(sig, self._on_os_signal)
+                except Exception:
+                    pass
+
+    def _on_os_signal(self, signum, frame) -> None:
+        self.stop(force_exit=True)
 
     def start(self):
         self.running = True
@@ -112,6 +141,7 @@ class MILO:
             threading.Thread(target=self._tts_engine.warmup, daemon=True).start()
 
         self.voice_session.start()
+        self.media_monitor.start()
 
         print("\nMILO: Hello! I'm ready to assist you.")
         print("Type 'help' to see available commands.\n")
@@ -133,11 +163,65 @@ class MILO:
         else:
             print("MILO: AI is off. Add GEMINI_API_KEY to your .env file to chat with me.")
 
+    def _send_activity(self, name: str, on: bool) -> None:
+        if self.hardware is not None and not self._stopped:
+            try:
+                self.hardware.send_activity(name, on)
+            except Exception:
+                pass
+
+    def _close_open_chat(self) -> None:
+        """Close active conversation window and return ESP32 to IDLE (or active media face)."""
+        for attr in ("end_conversation", "exit_chat", "stop_listening", "cancel_chat"):
+            fn = getattr(self.voice_session, attr, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        if hasattr(self.voice_session, "_in_chat"):
+            self.voice_session._in_chat = False
+        if hasattr(self.voice_session, "in_chat"):
+            self.voice_session.in_chat = False
+
+        if self.hardware is not None and not self._stopped:
+            try:
+                self.hardware.send_state("idle")
+                if activity.is_music():
+                    self.hardware.send_activity("music", True)
+                elif activity.is_youtube():
+                    self.hardware.send_activity("youtube", True)
+            except Exception:
+                pass
+
+    def _on_media_started(self) -> None:
+        """Called automatically whenever Spotify or YouTube starts playing (voice or manual)."""
+        if not self._stopped and not self._turn_lock.locked():
+            self._close_open_chat()
+
     def _is_builtin(self, raw: str) -> bool:
         first_word = raw.strip().lower().split(maxsplit=1)[0] if raw.strip() else ""
         return first_word in _BUILTIN_PREFIXES
 
+    def _wait_for_speaker(self) -> None:
+        wait_fn = getattr(self.speaker, "wait_until_done", None) or getattr(self.speaker, "join", None)
+        if callable(wait_fn):
+            try:
+                wait_fn()
+                return
+            except Exception:
+                pass
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            busy = getattr(self.speaker, "is_speaking", False) or getattr(self.speaker, "busy", False)
+            if not busy:
+                break
+            time.sleep(0.1)
+
     def _handle_streaming_chat(self, text: str) -> None:
+        if self._stopped or not self.running:
+            return
+
         audio_q: queue.Queue[Optional[str]] = queue.Queue()
 
         def chunk_iter():
@@ -155,6 +239,8 @@ class MILO:
 
         try:
             for piece in self.ai.ask_stream(text):
+                if self._stopped or not self.running:
+                    break
                 if not header_parsed:
                     prefix_buf += piece
                     stripped = prefix_buf.lstrip()
@@ -190,6 +276,10 @@ class MILO:
             audio_q.put(None)
             print(f"MILO > Sorry, the AI failed: {error}")
             return
+        except Exception as error:
+            audio_q.put(None)
+            print(f"MILO > Error while responding: {error}")
+            return
         finally:
             audio_q.put(None)
 
@@ -197,54 +287,125 @@ class MILO:
         if reply:
             print("MILO > " + prepare_for_terminal(reply, indent=7))
 
+        # If Spotify or YouTube was started during this turn, close chat cleanly after speaking
+        is_media = getattr(activity, "is_any_media", activity.is_music)()
+        if is_media:
+            self._wait_for_speaker()
+            self._close_open_chat()
+
     def process_input(self, command: str) -> bool:
         """Process one user command (from keyboard or voice). Returns True if exit requested."""
+        if self._stopped:
+            return True
+
+        clean = command.strip()
+        if not clean:
+            return False
+
+        # Dismiss / close active conversation immediately without reopening
+        if clean.lower().rstrip(".!؟?") in _DISMISS_PHRASES:
+            self._close_open_chat()
+            print("MILO > Okay, standing by.")
+            return False
+
         with self._turn_lock:
-            if (
-                command.strip()
-                and not self._is_builtin(command)
-                and self.ai.available
-                and self.speaker.enabled
-            ):
-                self._handle_streaming_chat(command.strip())
+            try:
+                if (
+                    not self._is_builtin(clean)
+                    and self.ai.available
+                    and self.speaker.enabled
+                ):
+                    self._handle_streaming_chat(clean)
+                    return False
+
+                result = self.commands.handle(clean)
+                if result.output:
+                    print(result.output)
+                if result.speak:
+                    self.speaker.speak_async(result.speak)
+                return result.exit
+            except Exception as error:
+                print(f"MILO > Command error: {error}")
                 return False
 
-            result = self.commands.handle(command)
-            if result.output:
-                print(result.output)
-            if result.speak:
-                self.speaker.speak_async(result.speak)
-            return result.exit
-
     def _handle_spoken_input(self, text: str) -> None:
+        if self._stopped or not self.running:
+            return
         print(f"\nYou (Voice) > {prepare_for_terminal(text, indent=14)}")
-        self.process_input(text)
-        print("You > ", end="", flush=True)
+        if self.process_input(text):
+            self.stop(force_exit=True)
+            return
+        if self.running and not self._stopped:
+            print("You > ", end="", flush=True)
 
     def command_loop(self):
-        while self.running:
+        while self.running and not self._stopped:
             try:
                 command = input("You > ")
             except (EOFError, KeyboardInterrupt):
                 print()
-                self.stop()
+                self.stop(force_exit=True)
                 break
 
             if self.process_input(command):
-                self.stop()
+                self.stop(force_exit=True)
+                break
 
     def _notify(self, text):
-        print(f"\n[HW] {text}\nYou > ", end="", flush=True)
+        if not self._stopped:
+            print(f"\n[HW] {text}\nYou > ", end="", flush=True)
 
     def _notify_voice(self, text):
-        print(f"\n[VOICE] {text}\nYou > ", end="", flush=True)
+        if not self._stopped:
+            print(f"\n[VOICE] {text}\nYou > ", end="", flush=True)
 
     def _notify_mic(self, text):
-        print(f"\n[MIC] {text}\nYou > ", end="", flush=True)
+        if not self._stopped:
+            print(f"\n[MIC] {text}\nYou > ", end="", flush=True)
 
-    def stop(self):
-        print("\nMILO > Shutting down. Goodbye!")
-        self.running = False
-        self.voice_session.stop()
+    def _cleanup_only(self) -> None:
+        with self._stop_lock:
+            if self._stopped:
+                return
+            self._stopped = True
+            self.running = False
+
+        activity.set_listener(None)
+        try:
+            activity.clear_all()
+        except Exception:
+            pass
+
+        try:
+            self.media_monitor.stop()
+        except Exception:
+            pass
+
+        try:
+            self.voice_session.stop()
+        except Exception:
+            pass
+
+        for fn_name in ("stop", "close"):
+            fn = getattr(self.speaker, fn_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
         if self.hardware is not None:
-            self.hardware.stop()
+            try:
+                self.hardware.send_activity("music", False)
+                self.hardware.send_activity("youtube", False)
+                self.hardware.send_state("idle")
+                self.hardware.stop()
+            except Exception:
+                pass
+
+    def stop(self, force_exit: bool = True):
+        if not self._stopped:
+            print("\nMILO > Shutting down. Goodbye!")
+        self._cleanup_only()
+        if force_exit:
+            os._exit(0)

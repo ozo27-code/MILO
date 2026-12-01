@@ -1,13 +1,13 @@
 """Built-in tools exposed to Gemini (Screen Vision, Spotify, YouTube, Web Search, Memory, Google Workspace)."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import urllib.parse
 import urllib.request
 import webbrowser
 
-from ..core import config
+from ..core import activity, config
 from .screen_vision import analyze_screen
 from .spotify_player import control_spotify, open_spotify, play_spotify
 
@@ -153,6 +153,8 @@ def play_youtube(query: str) -> str:
         if match:
             video_id = match.group(1)
             webbrowser.open(f"https://www.youtube.com/watch?v={video_id}&autoplay=1")
+            set_yt = getattr(activity, "set_youtube", activity.set_music)
+            set_yt(True)
             return f"SUCCESS: Playing '{q}' on YouTube."
     except Exception:
         pass
@@ -391,7 +393,7 @@ def list_calendar_events(max_results: int = 5) -> str:
         from googleapiclient.discovery import build
 
         service = build("calendar", "v3", credentials=creds)
-        now_iso = datetime.utcnow().isoformat() + "Z"
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         events_result = (
             service.events()
             .list(

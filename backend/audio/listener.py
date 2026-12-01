@@ -128,6 +128,7 @@ class MicListener:
         start_mult = 2.10 if wake_mode else 1.95
         stop_mult = 1.38
         dbg_blocks = 0
+        speech_ref = 0.0  # running loudness of YOUR voice in this sentence
 
         while True:
             if stop_check and stop_check():
@@ -176,6 +177,7 @@ class MicListener:
                         speech_blocks += 1
                         if speech_blocks >= 3:  # 150ms of sustained speech
                             started = True
+                            speech_ref = energy
                             frames.extend(pre_roll)
                             voiced_blocks = speech_blocks
                             silent_blocks = 0
@@ -199,8 +201,15 @@ class MicListener:
                     frames.append(raw_bytes)
                     if energy > start_threshold:
                         voiced_blocks += 1
+                        speech_ref += (energy - speech_ref) / max(1, voiced_blocks)  # running average
 
-                    if energy > stop_threshold:
+                    # End-of-sentence gate: the fixed "room noise" level, OR a fraction of how
+                    # loud you were. Without the second part, any background noise that got
+                    # louder than the calibrated floor (TV, music, fan) kept the recording
+                    # open for the full 15 seconds and Google could not understand it.
+                    gate = max(stop_threshold, 0.30 * speech_ref)
+
+                    if energy > gate:
                         resume_blocks += 1
                         if resume_blocks >= 2 or energy > start_threshold:
                             silent_blocks = 0
@@ -209,8 +218,9 @@ class MicListener:
                     else:
                         resume_blocks = 0
                         silent_blocks += 1
-                        self._noise_history.append(energy)
-                        self._noise_floor = max(self._min_floor, float(np.percentile(self._noise_history, 65)))
+                        if energy <= stop_threshold:
+                            self._noise_history.append(energy)
+                            self._noise_floor = max(self._min_floor, float(np.percentile(self._noise_history, 65)))
 
                     if silent_blocks >= max_pause_blocks or len(frames) >= max_utterance_blocks:
                         # Ignore transient clicks/coughs without calling Google STT

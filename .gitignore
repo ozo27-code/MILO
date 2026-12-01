@@ -55,4 +55,6 @@ watcher.log
 .spotify_cache
 token.json
 reauth_google.py
-.ino
+last_mic.wav
+milo_launcher.py
+test.mp3

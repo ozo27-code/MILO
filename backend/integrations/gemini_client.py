@@ -41,6 +41,82 @@ def _extract_function_calls(parts: list) -> list:
     return calls
 
 
+def _part_has_function_call(part) -> bool:
+    return getattr(part, "function_call", None) is not None
+
+
+def _part_has_function_response(part) -> bool:
+    return getattr(part, "function_response", None) is not None
+
+
+def _function_response_name(part) -> Optional[str]:
+    fr = getattr(part, "function_response", None)
+    return getattr(fr, "name", None) if fr is not None else None
+
+
+def _sanitize_history(types, history: list) -> list:
+    """Ensure every function_response turn immediately follows a model turn with matching function_call."""
+    cleaned: list = []
+    pending_call_names: set[str] = set()
+
+    for turn in history:
+        role = getattr(turn, "role", None)
+        parts = list(getattr(turn, "parts", None) or [])
+        if not parts:
+            continue
+
+        has_calls = any(_part_has_function_call(p) for p in parts)
+        has_resps = any(_part_has_function_response(p) for p in parts)
+
+        if has_resps and not has_calls:
+            valid_parts = []
+            for p in parts:
+                if _part_has_function_response(p):
+                    name = _function_response_name(p)
+                    if name and name in pending_call_names:
+                        valid_parts.append(p)
+                        pending_call_names.discard(name)
+                else:
+                    valid_parts.append(p)
+            if valid_parts:
+                cleaned.append(types.Content(role=role or "user", parts=valid_parts))
+            pending_call_names.clear()
+            continue
+
+        if has_calls:
+            call_names = {
+                getattr(getattr(p, "function_call", None), "name", None)
+                for p in parts
+                if _part_has_function_call(p)
+            }
+            call_names.discard(None)
+            cleaned.append(types.Content(role=role or "model", parts=parts))
+            pending_call_names = call_names
+            continue
+
+        pending_call_names.clear()
+        cleaned.append(types.Content(role=role or "user", parts=parts))
+
+    return cleaned
+
+
+def _trim_history_safely(types, history: list, max_turns: int) -> list:
+    """Trim history to max_turns without splitting a function_call from its function_response."""
+    sanitized = _sanitize_history(types, history)
+    if len(sanitized) <= max_turns:
+        return sanitized
+
+    trimmed = sanitized[-max_turns:]
+    while trimmed:
+        first_parts = list(getattr(trimmed[0], "parts", None) or [])
+        if any(_part_has_function_response(p) for p in first_parts):
+            trimmed.pop(0)
+        else:
+            break
+
+    return _sanitize_history(types, trimmed)
+
+
 class GeminiChat:
     MAX_HISTORY_TURNS = 24
     MAX_TOOL_ROUNDS = 5
@@ -180,6 +256,7 @@ class GeminiChat:
         except ImportError as error:
             raise AIError("Missing google-genai package. Run: pip install google-genai") from error
 
+        self._history = _trim_history_safely(types, self._history, self.MAX_HISTORY_TURNS)
         user_turn = types.Content(
             role="user",
             parts=[types.Part.from_text(text=prompt)],
@@ -189,7 +266,7 @@ class GeminiChat:
 
         for key in self._api_keys:
             yielded_any = False
-            candidate_history = [*self._history, user_turn]
+            candidate_history = _sanitize_history(types, [*self._history, user_turn])
             collected_parts: list[str] = []
 
             try:
@@ -236,7 +313,11 @@ class GeminiChat:
                     role="model",
                     parts=[types.Part.from_text(text=full_reply)],
                 )
-                self._history = [*candidate_history, model_turn][-self.MAX_HISTORY_TURNS :]
+                self._history = _trim_history_safely(
+                    types,
+                    [*candidate_history, model_turn],
+                    self.MAX_HISTORY_TURNS,
+                )
                 return
             except Exception as error:
                 last_error = error

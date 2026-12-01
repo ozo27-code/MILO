@@ -10,7 +10,7 @@ import urllib.request
 import webbrowser
 from typing import Optional
 
-from ..core import config
+from ..core import activity, config
 
 
 def _press_enter_or_play() -> None:
@@ -215,7 +215,10 @@ def play_spotify(query: str) -> str:
     Args:
         query: Song name, artist name, or playlist name to play on Spotify.
     """
-    return _spotify.play(query)
+    result = _spotify.play(query)
+    if str(result).startswith(("Now playing", "Opened and started playing")):
+        activity.set_music(True)
+    return result
 
 
 def control_spotify(action: str) -> str:
@@ -224,4 +227,11 @@ def control_spotify(action: str) -> str:
     Args:
         action: One of 'pause', 'resume', 'next', 'previous'.
     """
-    return _spotify.control(action)
+    result = _spotify.control(action)
+    act = action.strip().lower()
+    if "failed" not in str(result).lower():
+        if act in ("pause", "stop"):
+            activity.set_music(False)
+        elif act in ("play", "resume", "continue", "next", "skip", "previous", "prev", "back"):
+            activity.set_music(True)
+    return result

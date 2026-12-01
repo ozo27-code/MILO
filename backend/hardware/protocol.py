@@ -25,6 +25,7 @@ DISPLAY = "display"      # text to show on the OLED
 STATE = "state"          # state update: idle, listening, thinking, speaking
 EMOTION = "emotion"      # emotion update: happy, excited, sarcastic, sad, surprised, love, neutral
 AUDIO_END = "audio_end"  # end of TTS audio stream
+ACTIVITY = "activity"    # what the user is doing: {"name": "music", "on": true/false}
 
 
 def build_message(msg_type: str, **fields) -> str:

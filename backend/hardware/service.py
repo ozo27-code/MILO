@@ -146,6 +146,18 @@ class HardwareService:
         except Exception:
             return False
 
+    def send_activity(self, name: str, on: bool) -> bool:
+        """Tell the ESP32 what the user is doing (e.g. music on/off) so the face can react."""
+        if not self.connected or self._loop is None:
+            return False
+        future = asyncio.run_coroutine_threadsafe(
+            self._server.send(protocol.ACTIVITY, name=name, on=bool(on)), self._loop
+        )
+        try:
+            return future.result(timeout=1)
+        except Exception:
+            return False
+
     def send_emotion(self, emotion: str) -> bool:
         """Send Gemini reply emotion so ESP32 updates eyes & expression while speaking."""
         if not self.connected or self._loop is None:
