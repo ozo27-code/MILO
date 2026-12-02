@@ -6,6 +6,7 @@ arabic-reshaper
 python-bidi
 edge-tts
 av
+-U ddgs
 
 # Integrations (Spotify & Screen Vision)
 spotipy
