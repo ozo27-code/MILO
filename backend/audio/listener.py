@@ -1,4 +1,4 @@
-﻿"""Single-pass bandpass-filtered microphone listener with uniform gain and 1.15s end-of-speech."""
+﻿"""Single-pass bandpass-filtered microphone listener with uniform gain and 1.8s end-of-speech."""
 
 from collections import deque
 import time
@@ -15,7 +15,7 @@ class MicListener:
     SAMPLE_RATE = 16000
     BLOCK_MS = 50  # 50ms = 800 samples per block
 
-    def __init__(self, pause_seconds: float = 1.15, hardware=None):
+    def __init__(self, pause_seconds: float = 1.8, hardware=None):
         self.pause_seconds = pause_seconds
         self.hardware = hardware
         self._noise_history: deque[float] = deque(maxlen=60)
@@ -106,7 +106,7 @@ class MicListener:
         on_speech_start: Optional[Callable[[], None]] = None,
     ) -> Optional[str]:
         block_bytes = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000) * 2
-        pause_s = 0.95 if wake_mode else max(1.15, self.pause_seconds)
+        pause_s = 1.25 if wake_mode else max(1.75, self.pause_seconds)
         max_utt_s = 8.5 if wake_mode else 60.0
 
         max_pause_blocks = max(1, int(pause_s * 1000 / self.BLOCK_MS))
@@ -125,7 +125,7 @@ class MicListener:
         silent_blocks = 0
         start_time = time.monotonic()
 
-        start_mult = 1.95 if wake_mode else 1.80
+        start_mult = 1.85 if wake_mode else 1.65
         stop_mult = 1.38
         dbg_blocks = 0
         speech_ref = 0.0  # running loudness of YOUR voice in this sentence
@@ -268,7 +268,7 @@ class MicListener:
         except ImportError as error:
             raise MicError("Missing sounddevice package. Run: pip install sounddevice") from error
 
-        pause_s = 0.95 if wake_mode else max(1.15, self.pause_seconds)
+        pause_s = 1.25 if wake_mode else max(1.75, self.pause_seconds)
         max_utt_s = 8.5 if wake_mode else 60.0
 
         block_samples = int(self.SAMPLE_RATE * self.BLOCK_MS / 1000)

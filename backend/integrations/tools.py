@@ -1,4 +1,4 @@
-"""Built-in tools exposed to Gemini (Screen Vision, Spotify, YouTube, Web Search, Memory, Google Workspace)."""
+﻿"""Built-in tools exposed to Gemini (Screen Vision, Spotify, YouTube, Web Search, Memory, Google Workspace)."""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,7 +73,7 @@ def get_current_datetime() -> str:
 
 
 def web_search(query: str) -> str:
-    """Search the internet for current information, news, prices, weather, or facts.
+    """Search the internet via live DuckDuckGo Search (unlimited free, no API quota) for news, sports, prices, weather, or facts.
 
     Args:
         query: The search query string.
@@ -82,32 +82,44 @@ def web_search(query: str) -> str:
     if not q:
         return "ERROR: Empty search query."
 
-    encoded = urllib.parse.quote(q)
-    url = f"https://html.duckduckgo.com/html/?q={encoded}"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-    )
+    # 1. Primary: Official ddgs library (free, unlimited, no 429 API quota limits)
     try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            html = resp.read().decode("utf-8", errors="ignore")
-
-        titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', html, flags=re.S)
-        snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, flags=re.S)
+        from ddgs import DDGS
 
         results = []
-        for i in range(min(4, len(titles))):
-            title = re.sub(r"<.*?>", "", titles[i]).strip()
-            snippet = re.sub(r"<.*?>", "", snippets[i]).strip() if i < len(snippets) else ""
-            if title:
-                results.append(f"- {title}: {snippet}" if snippet else f"- {title}")
-
+        with DDGS() as ddgs:
+            for r in ddgs.text(q, region="xa-ar", safesearch="moderate", max_results=5):
+                title = (r.get("title") or "").strip()
+                body = (r.get("body") or "").strip()
+                if title or body:
+                    results.append(f"- {title}: {body}" if body else f"- {title}")
         if results:
-            return "SUCCESS: Search results:\n" + "\n".join(results)
-        return f"No clear web results found for '{q}'."
-    except Exception as error:
-        return f"ERROR: Web search failed: {error}"
+            return f"SUCCESS: Web search results for '{q}':\n" + "\n".join(results)
+    except Exception:
+        pass
 
+    # 2. Fallback: DuckDuckGo Instant Answer API (JSON, zero quota)
+    try:
+        import json as _json
+        encoded = urllib.parse.quote(q)
+        api_url = f"https://api.duckduckgo.com/?q={encoded}&format=json&no_html=1&skip_disambig=1"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = _json.loads(resp.read().decode("utf-8", errors="ignore"))
+        abstract = (data.get("AbstractText") or "").strip()
+        if abstract:
+            return f"SUCCESS: Web search summary for '{q}':\n- {abstract}"
+        related = [
+            t.get("Text", "").strip()
+            for t in data.get("RelatedTopics", [])
+            if isinstance(t, dict) and t.get("Text")
+        ][:4]
+        if related:
+            return f"SUCCESS: Web search results for '{q}':\n" + "\n".join(f"- {x}" for x in related)
+    except Exception as err:
+        return f"ERROR: Web search failed: {err}"
+
+    return f"No clear web results found for '{q}'."
 
 def open_google_search(query: str) -> str:
     """Open a Google search page in the user's web browser.
@@ -540,3 +552,6 @@ for _tool_fn in _RAW_TOOLS:
     if callable(_tool_fn) and _tool_fn.__name__ not in _seen_tool_names:
         _seen_tool_names.add(_tool_fn.__name__)
         DEFAULT_TOOLS.append(_tool_fn)
+
+
+

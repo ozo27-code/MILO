@@ -222,6 +222,12 @@ class VoiceSession:
                     if speech_detected and unrecognized_retries < 3:
                         unrecognized_retries += 1
                         deadline = time.monotonic() + 12.0
+                        self._log("Speech was detected, but I couldn't understand it. Asking you to repeat.")
+                        speaker = getattr(self.app, "speaker", None)
+                        if speaker is not None and getattr(speaker, "enabled", True):
+                            speaker.speak_async("مش واضح كلامك، قولها تاني من فضلك.")
+                            self._wait_for_tts_start(0.45)
+                            self._wait_until_done_speaking()
                     else:
                         break
 
