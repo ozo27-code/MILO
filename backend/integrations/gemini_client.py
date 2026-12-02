@@ -339,14 +339,60 @@ class GeminiChat:
                     role="model",
                     parts=[types.Part.from_text(text=full_reply)],
                 )
+                # Store clean (user -> model) turns only so stale function_call parts never corrupt future turns
+                clean_prev = [
+                    t for t in self._history
+                    if not any(_part_has_function_call(p) or _part_has_function_response(p) for p in (getattr(t, "parts", None) or []))
+                ]
                 self._history = _trim_history_safely(
                     types,
-                    [*candidate_history, model_turn],
+                    [*clean_prev, user_turn, model_turn],
                     self.MAX_HISTORY_TURNS,
                 )
                 return
             except Exception as error:
                 last_error = error
+                err_str = str(error)
+                if "400" in err_str and "function call" in err_str.lower() and self._history:
+                    self._history.clear()
+                    candidate_history = [user_turn]
+                    try:
+                        client = self._get_client(genai, key)
+                        retry_parts: list[str] = []
+                        for _r in range(self.MAX_TOOL_ROUNDS):
+                            r_call_parts: list = []
+                            r_calls: list = []
+                            for chunk in client.models.generate_content_stream(
+                                model=self.model,
+                                contents=candidate_history,
+                                config=gen_config,
+                            ):
+                                parts = _extract_parts_from_response(chunk)
+                                if not parts:
+                                    continue
+                                piece = _extract_text_from_parts(parts)
+                                if piece:
+                                    yielded_any = True
+                                    retry_parts.append(piece)
+                                    yield piece
+                                for p in parts:
+                                    if _part_has_function_call(p):
+                                        r_call_parts.append(p)
+                                        r_calls.append(p.function_call)
+                            if r_calls:
+                                candidate_history.append(types.Content(role="model", parts=r_call_parts))
+                                candidate_history.append(self._execute_function_calls(types, r_calls))
+                                continue
+                            break
+                        final_retry = "".join(retry_parts).strip()
+                        if final_retry:
+                            self._history = [
+                                user_turn,
+                                types.Content(role="model", parts=[types.Part.from_text(text=final_retry)]),
+                            ]
+                            return
+                    except Exception as retry_err:
+                        last_error = retry_err
                 if yielded_any:
                     raise AIError(str(error)) from error
                 continue
@@ -355,6 +401,7 @@ class GeminiChat:
 
 
 GeminiClient = GeminiChat
+
 
 
 
