@@ -1,4 +1,4 @@
-"""Background Windows media detector distinguishing Spotify vs YouTube."""
+﻿"""Background Windows media detector distinguishing Spotify vs YouTube."""
 
 import ctypes
 from ctypes import wintypes
@@ -34,12 +34,13 @@ def _get_window_titles() -> list[tuple[str, int]]:
 
 
 def detect_active_media() -> tuple[bool, bool]:
-    """Return (spotify_playing, youtube_playing)."""
+    """Return (spotify_playing, youtube_playing) ONLY when real audio peaks > 0.015."""
     try:
         from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
 
         sessions = AudioUtilities.GetAllSessions()
-        youtube_tab_open = any("youtube" in title.lower() for title, _ in _get_window_titles())
+        titles = _get_window_titles()
+        youtube_tab_open = any("youtube" in title.lower() for title, _ in titles)
         spotify_on = False
         youtube_on = False
 
@@ -47,14 +48,13 @@ def detect_active_media() -> tuple[bool, bool]:
             if session.Process is None or getattr(session, "State", 0) != 1:
                 continue
             name = (session.Process.name() or "").lower()
-            peak = 0.0
             try:
                 meter = session._ctl.QueryInterface(IAudioMeterInformation)
                 peak = float(meter.GetPeakValue())
             except Exception:
-                peak = 0.05
+                peak = 0.0
 
-            if peak <= 0.001:
+            if peak <= 0.015:
                 continue
 
             if name == "spotify.exe":
@@ -64,18 +64,7 @@ def detect_active_media() -> tuple[bool, bool]:
 
         return spotify_on, youtube_on
     except Exception:
-        spotify_on = False
-        youtube_on = False
-        for title, _ in _get_window_titles():
-            t = title.strip()
-            tl = t.lower()
-            if " - youtube" in tl:
-                youtube_on = True
-            elif " - " in t and not any(
-                x in tl for x in ("visual studio", "chrome", "edge", "firefox", "brave", "opera", "explorer")
-            ):
-                spotify_on = True
-        return spotify_on, youtube_on
+        return False, False
 
 
 class MediaMonitor:
@@ -87,6 +76,8 @@ class MediaMonitor:
         self._thread: Optional[threading.Thread] = None
         self._sp_state = False
         self._yt_state = False
+        self._sp_on_streak = 0
+        self._yt_on_streak = 0
         self._sp_off_streak = 0
         self._yt_off_streak = 0
 
@@ -117,7 +108,8 @@ class MediaMonitor:
 
                     if sp_now:
                         self._sp_off_streak = 0
-                        if not self._sp_state:
+                        self._sp_on_streak += 1
+                        if not self._sp_state and self._sp_on_streak >= 2:
                             self._sp_state = True
                             activity.set_music(True)
                             if self.on_media_started:
@@ -125,16 +117,19 @@ class MediaMonitor:
                                     self.on_media_started()
                                 except Exception:
                                     pass
-                    elif self._sp_state:
-                        self._sp_off_streak += 1
-                        if self._sp_off_streak >= 2:
-                            self._sp_state = False
-                            self._sp_off_streak = 0
-                            activity.set_music(False)
+                    else:
+                        self._sp_on_streak = 0
+                        if self._sp_state:
+                            self._sp_off_streak += 1
+                            if self._sp_off_streak >= 2:
+                                self._sp_state = False
+                                self._sp_off_streak = 0
+                                activity.set_music(False)
 
                     if yt_now:
                         self._yt_off_streak = 0
-                        if not self._yt_state:
+                        self._yt_on_streak += 1
+                        if not self._yt_state and self._yt_on_streak >= 2:
                             self._yt_state = True
                             activity.set_youtube(True)
                             if self.on_media_started:
@@ -142,12 +137,14 @@ class MediaMonitor:
                                     self.on_media_started()
                                 except Exception:
                                     pass
-                    elif self._yt_state:
-                        self._yt_off_streak += 1
-                        if self._yt_off_streak >= 2:
-                            self._yt_state = False
-                            self._yt_off_streak = 0
-                            activity.set_youtube(False)
+                    else:
+                        self._yt_on_streak = 0
+                        if self._yt_state:
+                            self._yt_off_streak += 1
+                            if self._yt_off_streak >= 2:
+                                self._yt_state = False
+                                self._yt_off_streak = 0
+                                activity.set_youtube(False)
                 except Exception:
                     pass
 

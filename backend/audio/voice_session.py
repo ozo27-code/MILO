@@ -174,7 +174,10 @@ class VoiceSession:
 
             if self.in_conversation:
                 was_listening = (self.state == "listening")
-                self._set_state("listening")
+                self.state = "listening"
+                hw = getattr(self.app, "hardware", None)
+                if hw is not None:
+                    hw.send_state("listening")
                 if not was_listening:
                     time.sleep(0.22)
                 self.listener.drain_buffer()
@@ -301,4 +304,5 @@ class VoiceSession:
                         self._set_state("listening")
                 else:
                     self._log(f"Ignored (no wake word): {heard}")
+
 

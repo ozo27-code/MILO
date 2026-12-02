@@ -1,4 +1,4 @@
-"""Speaker = text-to-speech + player with fast first-sentence streaming."""
+﻿"""Speaker = text-to-speech + player with fast first-sentence streaming."""
 
 from concurrent.futures import ThreadPoolExecutor
 import queue
@@ -11,7 +11,7 @@ from .tts import SpeechError
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?؟،])\s+|\n+")
 
 
-def _split_sentences(text: str, min_chars: int = 55) -> list[str]:
+def _split_sentences(text: str, min_chars: int = 135) -> list[str]:
     raw_parts = [p.strip() for p in _SENTENCE_SPLIT.split(text.strip()) if p.strip()]
     if not raw_parts:
         return [text.strip()]
@@ -82,7 +82,7 @@ class Speaker:
         thread.start()
         return thread
 
-    def speak_stream(self, chunks: Iterable[str], min_chars: int = 55) -> Optional[threading.Thread]:
+    def speak_stream(self, chunks: Iterable[str], min_chars: int = 135) -> Optional[threading.Thread]:
         """Synthesize and speak chunks incrementally as streamed text arrives."""
         if not self.enabled:
             return None
