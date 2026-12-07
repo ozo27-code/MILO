@@ -74,7 +74,7 @@ def _scan_windows() -> Tuple[bool, bool]:
                     spotify_win_playing = True
 
         if any(b in proc_name for b in BROWSER_KEYWORDS):
-            if "- youtube" in title_lower or "youtube" in title_lower:
+            if "- youtube" in title_lower or title_lower.startswith("youtube"):
                 youtube_tab_present = True
 
         return True
@@ -150,31 +150,29 @@ def _send_to_hardware_obj(hw: Any, name: str, is_on: bool) -> bool:
     if hw is None:
         return False
 
-    # 1. استدعاء دالة send_activity إن وجدت
     for m in ("send_activity", "set_activity", "update_activity"):
         fn = getattr(hw, m, None)
         if callable(fn):
             fn(name, bool(is_on))
             return True
 
-    # 2. الإرسال المباشر عبر WebSocket / Event Loop
     msg_dict = {"type": "activity", "name": name, "on": bool(is_on)}
     msg_text = json.dumps(msg_dict)
 
-    targets = [hw]
-    for sub in ("_server", "server", "ws_server", "_ws_server"):
+    candidates = [hw]
+    for sub in ("_server", "server", "ws_server", "_ws_server", "hardware", "_hardware"):
         s = getattr(hw, sub, None)
-        if s is not None:
-            targets.append(s)
+        if s is not None and s not in candidates:
+            candidates.append(s)
 
     loop = None
-    for t in targets:
+    for t in candidates:
         lp = getattr(t, "_loop", None) or getattr(t, "loop", None)
         if lp is not None and getattr(lp, "is_running", lambda: False)():
             loop = lp
             break
 
-    for t in targets:
+    for t in candidates:
         for m in ("_send_json", "send_json", "broadcast_json", "_broadcast_json"):
             fn = getattr(t, m, None)
             if callable(fn):
@@ -214,8 +212,8 @@ class MediaMonitor:
         on_media_started: Optional[Callable[..., Any]] = None,
         on_media_stopped: Optional[Callable[..., Any]] = None,
         on_activity: Optional[Callable[..., Any]] = None,
-        poll_interval: float = 1.5,
-        keepalive_interval: float = 4.0,
+        poll_interval: float = 1.0,
+        keepalive_interval: float = 2.5,
         **kwargs: Any,
     ):
         self.on_media_started = on_media_started
@@ -248,14 +246,30 @@ class MediaMonitor:
         owner = getattr(self.on_media_started, "__self__", None)
         if owner is None:
             return False
-        for obj in list(vars(owner).values()):
-            if _send_to_hardware_obj(obj, name, is_on):
-                return True
+
+        visited = set()
+        queue = [owner]
+        depth = 0
+        while queue and depth < 3:
+            next_queue = []
+            for item in queue:
+                if item is None or id(item) in visited:
+                    continue
+                visited.add(id(item))
+                if item is not owner and _send_to_hardware_obj(item, name, is_on):
+                    return True
+                try:
+                    for v in vars(item).values():
+                        if v is not None and not isinstance(v, (int, float, str, bool, bytes, list, dict, tuple, set)):
+                            next_queue.append(v)
+                except TypeError:
+                    pass
+            queue = next_queue
+            depth += 1
         return False
 
     def _emit(self, name: str, is_on: bool, is_keepalive: bool = False) -> None:
         try:
-            # إرسال الإشارة مباشرة لشاشة الـ ESP32 في كل الحالات (تشغيل / إيقاف / نبضة)
             self._push_to_esp(name, is_on)
 
             if self.on_activity:
